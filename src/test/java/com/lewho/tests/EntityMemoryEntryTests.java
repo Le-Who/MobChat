@@ -17,6 +17,30 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 public class EntityMemoryEntryTests {
 
     @Test
+    public void memoryTypeDescribesTheTextThatSurvivesNormalization() {
+        EntityChatData data = new EntityChatData("mob");
+        data.applyStructuredMetadata(new ParsedMessage("ok", "ok", List.of(), "",
+                List.of("said\nnearby", "x".repeat(200) + " promised")));
+        assertEquals(MemoryType.RUMOR, data.memoryEntries.get(0).type);
+        assertEquals(MemoryType.FACT, data.memoryEntries.get(1).type);
+    }
+
+    @Test
+    public void reloadedMemoriesKeepTheNewestUniqueEntriesAndTheirMetadata() {
+        EntityChatData data = new EntityChatData("mob");
+        for (int i = 0; i < 22; i++) data.memoryEntries.add(new MemoryEntry("fact " + i));
+        data.memoryEntries.add(new MemoryEntry(MemoryType.CONFLICT, "FACT 12", 5, 9, 3));
+        data.postDeserializeInitialization();
+        assertEquals(20, data.memoryEntries.size());
+        assertEquals("fact 2", data.memories.get(0));
+        assertEquals("FACT 12", data.memories.get(19));
+        MemoryEntry last = data.memoryEntries.get(19);
+        assertEquals(MemoryType.CONFLICT, last.type);
+        assertEquals(9, last.updatedAt);
+        assertEquals(3, last.salience);
+    }
+
+    @Test
     public void applyStructuredMetadataCreatesTypedMemoryEntries() {
         EntityChatData data = new EntityChatData("entity-id");
         ParsedMessage parsed = new ParsedMessage(

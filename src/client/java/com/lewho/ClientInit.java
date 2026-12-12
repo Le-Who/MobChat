@@ -56,6 +56,9 @@ public class ClientInit implements ClientModInitializer {
             BubbleRenderer.drawTextAboveEntities(ctx, tickCounter, delta);
         });
 
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> ClientPackets.reset());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            BubbleRenderer.reset();
+            ClientPackets.reset();
+        });
     }
 }

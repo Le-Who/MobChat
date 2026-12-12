@@ -96,8 +96,7 @@ public final class ConfigurationPresets {
         if (value == null || value.isEmpty()) {
             return "<empty>";
         }
-        int visible = Math.min(4, value.length());
-        return value.substring(0, visible) + "...";
+        return value.length() <= 4 ? "****" : value.substring(0, 4) + "...";
     }
 
     public record ProviderPreset(String id, String displayName, String url, String defaultModel, String defaultThinkingLevel, List<String> aliases) {

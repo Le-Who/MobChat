@@ -387,6 +387,36 @@ public class GeminiNativePolicyTests {
     }
 
     @Test
+    void busyWorkersRejectLocallyWithoutQueuingOrRotatingKeys() throws Exception {
+        CountDownLatch received = new CountDownLatch(16);
+        CountDownLatch release = new CountDownLatch(1);
+        releases.add(release);
+        var config = start(request -> {
+            received.countDown();
+            if (!release.await(20, TimeUnit.SECONDS)) throw new IOException("test release timed out");
+            return new Response(200, "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}");
+        });
+        config.setTimeout(25);
+        config.setModel("model");
+        config.setApiKey("first-key,second-key");
+        List<CompletableFuture<ChatGPTRequest.RequestResult>> admitted = new ArrayList<>();
+        try {
+            for (int i = 0; i < 16; i++) admitted.add(scopedFetch(config));
+            assertTrue(received.await(15, TimeUnit.SECONDS));
+            var busy = scopedFetch(config).get(1, TimeUnit.SECONDS);
+            assertNull(busy.content());
+            assertEquals(-2, busy.errorCode());
+            assertTrue(busy.errorMessage().contains("busy"));
+            assertEquals("first-key", config.getActiveApiKey());
+            assertEquals(16, requests.size());
+        } finally {
+            release.countDown();
+        }
+        for (var request : admitted) assertEquals("ok", request.get(10, TimeUnit.SECONDS).content());
+        assertEquals(16, requests.size());
+    }
+
+    @Test
     void compatibleErrorRedactsEveryConfiguredKeyBeforeLogging() throws Exception {
         ConfigurationHandler.Config config = start(request -> error(422, "Rejected AIza-first and AIza-second"));
         config.setApiKey("AIza-first,AIza-second");

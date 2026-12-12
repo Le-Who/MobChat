@@ -5,11 +5,7 @@ package com.lewho.mixin;
 
 import com.lewho.chat.ChatDataManager;
 import com.lewho.chat.EntityChatData;
-import com.lewho.inventory.ChatInventory;
-import com.lewho.inventory.MobInventoryMenu;
-import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerFactory;
-import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.chat.Component;
+import com.lewho.inventory.ModMenus;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -17,9 +13,6 @@ import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.npc.Villager;
-import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.inventory.AbstractContainerMenu;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -54,24 +47,7 @@ public abstract class MixinOnChat {
             return;
         }
 
-        ExtendedScreenHandlerFactory provider = new ExtendedScreenHandlerFactory() {
-            @Override
-            public void writeScreenOpeningData(ServerPlayer p, FriendlyByteBuf buf) {
-                buf.writeVarInt(mob.getId());
-            }
-
-            @Override
-            public Component getDisplayName() {
-                return mob.getDisplayName();
-            }
-
-            @Override
-            public AbstractContainerMenu createMenu(int syncId, Inventory playerInventory, Player p) {
-                return new MobInventoryMenu(syncId, playerInventory, ((ChatInventory) mob).creaturechat$getInventory(), mob, serverPlayer);
-            }
-        };
-
-        serverPlayer.openMenu(provider);
+        ModMenus.open(mob, serverPlayer);
         ci.cancel();
     }
 }

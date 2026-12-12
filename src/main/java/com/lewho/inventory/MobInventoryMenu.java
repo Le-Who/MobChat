@@ -14,8 +14,10 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.Container;
+import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.npc.InventoryCarrier;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.Slot;
@@ -35,8 +37,16 @@ public class MobInventoryMenu extends MobInventoryTransferMenu {
     private final MobInventorySnapshot initialInventory;
     private final int mobInvSize;
     private final int rows;
-    private final int mainHandSlot;
-    private final int offHandSlot;
+    private final Access access;
+    private final SimpleContainer hands;
+
+    enum Access {
+        LOCKED, STORAGE, HANDS;
+
+        static Access forFriendship(int friendship) {
+            return friendship >= 3 ? HANDS : friendship > 0 ? STORAGE : LOCKED;
+        }
+    }
 
     public MobInventoryMenu(int syncId, Inventory playerInventory, Container inventory, Mob mob, ServerPlayer player) {
         super(ModMenus.MOB_INVENTORY, syncId);
@@ -61,34 +71,29 @@ public class MobInventoryMenu extends MobInventoryTransferMenu {
         }
         this.mobInvSize = inventory.getContainerSize();
         this.rows = (mobInvSize + 4) / 5;
-        int bottomRowStart = (rows - 1) * 5;
-        this.mainHandSlot = bottomRowStart;
-        this.offHandSlot = bottomRowStart + 1;
+        int mainHandSlot = (rows - 1) * 5;
+        int offHandSlot = mainHandSlot + 1;
         ItemStack mainHand = mob.getMainHandItem();
         ItemStack offHand = mob.getOffhandItem();
-        syncHandSlots(inventory, mainHandSlot, offHandSlot, mainHand, offHand, this::dropDisplacedHandStack);
-        this.initialInventory = new MobInventorySnapshot(inventory, mainHandSlot, offHandSlot, mainHand, offHand);
+        access = Access.forFriendship(playerData.friendship);
+        if (player != null && access != Access.LOCKED && mob instanceof InventoryCarrier carrier) {
+            carrier.getInventory();
+        }
+        hands = syncHandSlots(access, inventory, mainHandSlot, offHandSlot,
+                mainHand, offHand, this::dropDisplacedHandStack);
+        this.initialInventory = new MobInventorySnapshot(inventory, mainHand, offHand);
         inventory.startOpen(playerInventory.player);
 
-        int slot = 0;
-        boolean canAccessInventory = playerData.friendship > 0;
-        boolean canAccessHands = playerData.friendship >= 3;
-        for (int row = 0; row < rows; ++row) {
-            for (int col = 0; col < 5 && slot < mobInvSize; ++col) {
-                int x = 75 + col * 18;
-                int y = 18 + row * 18;
-                if (slot == mainHandSlot) {
-                    this.addSlot(canAccessHands ? new MobHandSlot(inventory, slot++, x, y, mob::canHoldItem,
-                                                               stack -> mob.setItemSlot(EquipmentSlot.MAINHAND, stack))
-                                               : new LockedSlot(inventory, slot++, x, y));
-                } else if (slot == offHandSlot) {
-                    this.addSlot(canAccessHands ? new MobHandSlot(inventory, slot++, x, y, mob::canHoldItem,
-                                                               stack -> mob.setItemSlot(EquipmentSlot.OFFHAND, stack))
-                                               : new LockedSlot(inventory, slot++, x, y));
-                } else {
-                    this.addSlot(canAccessInventory ? new Slot(inventory, slot++, x, y)
-                                                    : new LockedSlot(inventory, slot++, x, y));
-                }
+        for (int slot = 0; slot < mobInvSize; slot++) {
+            int x = 75 + slot % 5 * 18;
+            int y = 18 + slot / 5 * 18;
+            if (slot == mainHandSlot || slot == offHandSlot) {
+                int hand = slot - mainHandSlot;
+                EquipmentSlot equipment = hand == 0 ? EquipmentSlot.MAINHAND : EquipmentSlot.OFFHAND;
+                addSlot(access == Access.HANDS ? new MobHandSlot(hands, hand, x, y,
+                        mob::canHoldItem, stack -> mob.setItemSlot(equipment, stack)) : new LockedSlot(hands, hand, x, y));
+            } else {
+                addSlot(access == Access.LOCKED ? new LockedSlot(inventory, slot, x, y) : new Slot(inventory, slot, x, y));
             }
         }
 
@@ -109,7 +114,10 @@ public class MobInventoryMenu extends MobInventoryTransferMenu {
 
     @Override
     public boolean stillValid(Player player) {
-        return inventory.stillValid(player) && mob.isAlive() && !mob.isRemoved()
+        return (serverPlayer == null || (access == Access.forFriendship(playerData.friendship)
+                && ItemStack.matches(hands.getItem(0), mob.getMainHandItem())
+                && ItemStack.matches(hands.getItem(1), mob.getOffhandItem())))
+                && inventory.stillValid(player) && mob.isAlive() && !mob.isRemoved()
                 && player.level() == mob.level() && player.distanceToSqr(mob) < 64.0;
     }
 
@@ -146,12 +154,12 @@ public class MobInventoryMenu extends MobInventoryTransferMenu {
         super.removed(player);
         inventory.stopOpen(player);
         if (!player.level().isClientSide() && player == serverPlayer) {
-            if (playerData.friendship <= 0) {
+            if (access == Access.LOCKED) {
                 return;
             }
             ItemStack finalMain = mob.getMainHandItem();
             ItemStack finalOff = mob.getOffhandItem();
-            MobInventorySnapshot current = new MobInventorySnapshot(inventory, mainHandSlot, offHandSlot, finalMain, finalOff);
+            MobInventorySnapshot current = new MobInventorySnapshot(inventory, finalMain, finalOff);
             MobInventorySnapshot.Changes changes = initialInventory.changesTo(current);
             var added = changes.added();
             var removed = changes.removed();
@@ -194,7 +202,7 @@ public class MobInventoryMenu extends MobInventoryTransferMenu {
                 if (mob.getType() == net.minecraft.world.entity.EntityType.PIG && pd.friendship == 3) {
                     boolean allPotatoes = true;
                     for (int i = 0; i < mobInvSize; i++) {
-                        ItemStack stack = inventory.getItem(i);
+                        ItemStack stack = slots.get(i).getItem();
                         if (stack.isEmpty() || stack.getItem() != Items.POTATO || stack.getCount() < stack.getMaxStackSize()) {
                             allPotatoes = false;
                             break;
@@ -238,32 +246,25 @@ public class MobInventoryMenu extends MobInventoryTransferMenu {
         }
     }
 
-    static void syncHandSlots(Container inventory, int mainHandSlot, int offHandSlot,
-                              ItemStack mainHand, ItemStack offHand, Consumer<ItemStack> drop) {
-        syncHandSlot(inventory, mainHandSlot, offHandSlot, mainHand, drop);
-        syncHandSlot(inventory, offHandSlot, mainHandSlot, offHand, drop);
+    static SimpleContainer syncHandSlots(Access access, Container inventory, int mainHandSlot, int offHandSlot,
+                                         ItemStack mainHand, ItemStack offHand, Consumer<ItemStack> drop) {
+        if (access != Access.LOCKED) {
+            relocate(inventory, mainHandSlot, offHandSlot, drop);
+            relocate(inventory, offHandSlot, mainHandSlot, drop);
+        }
+        SimpleContainer hands = inventory instanceof MobInventory storage ? storage.hands() : new SimpleContainer(2);
+        hands.setItem(0, mainHand.copy());
+        hands.setItem(1, offHand.copy());
+        return hands;
     }
 
-    private static void syncHandSlot(Container inventory, int slot, int otherHandSlot,
-                                     ItemStack handStack, Consumer<ItemStack> drop) {
-        if (slot < 0 || slot >= inventory.getContainerSize()) {
-            return;
-        }
-        ItemStack current = inventory.getItem(slot);
-        boolean knownMirror = inventory instanceof MobInventory mobInventory && mobInventory.isHandMirror(slot);
-        if (!current.isEmpty() && !knownMirror && !ItemStackVariant.matches(current, handStack)) {
-            inventory.setItem(slot, ItemStack.EMPTY);
-            int emptySlot = findEmptyInventorySlot(inventory, slot, otherHandSlot);
-            if (emptySlot >= 0) {
-                inventory.setItem(emptySlot, current);
-            } else {
-                drop.accept(current);
-            }
-        }
-        inventory.setItem(slot, handStack.copy());
-        if (inventory instanceof MobInventory mobInventory) {
-            mobInventory.markHandMirror(slot);
-        }
+    private static void relocate(Container inventory, int slot, int otherHandSlot, Consumer<ItemStack> drop) {
+        ItemStack stored = inventory.getItem(slot);
+        if (stored.isEmpty()) return;
+        inventory.setItem(slot, ItemStack.EMPTY);
+        int empty = findEmptyInventorySlot(inventory, slot, otherHandSlot);
+        if (empty >= 0) inventory.setItem(empty, stored);
+        else drop.accept(stored);
     }
 
     private void dropDisplacedHandStack(ItemStack stack) {

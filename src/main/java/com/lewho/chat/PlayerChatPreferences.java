@@ -4,12 +4,15 @@ package com.lewho.chat;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonSyntaxException;
+import com.lewho.utils.AtomicFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.Reader;
-import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
@@ -20,12 +23,13 @@ public class PlayerChatPreferences {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private Map<String, Boolean> showOtherNpcRepliesByPlayer = new HashMap<>();
+    private transient boolean loadFailed;
 
     public boolean getShowOtherNpcReplies(UUID playerId) {
         if (playerId == null) {
             return true;
         }
-        return showOtherNpcRepliesByPlayer.getOrDefault(playerId.toString(), true);
+        return !Boolean.FALSE.equals(showOtherNpcRepliesByPlayer.get(playerId.toString()));
     }
 
     public void setShowOtherNpcReplies(UUID playerId, boolean enabled) {
@@ -42,6 +46,17 @@ public class PlayerChatPreferences {
         return canReceiveNpcReply(viewerId, currentPlayerId);
     }
 
+    public record Bubble(String message, int line, ChatDataManager.ChatStatus status, ChatDataManager.ChatSender sender) {}
+
+    public Bubble bubbleFor(UUID viewer, EntityChatData data) {
+        boolean cancelled = data.status == ChatDataManager.ChatStatus.HIDDEN && data.sender == ChatDataManager.ChatSender.USER;
+        if (cancelled || !canReceiveEntityUpdate(viewer, data.currentPlayerId, data.sender)) {
+            var status = data.characterSheet.isEmpty() ? ChatDataManager.ChatStatus.NONE : ChatDataManager.ChatStatus.HIDDEN;
+            return new Bubble("", 0, status, ChatDataManager.ChatSender.ASSISTANT);
+        }
+        return new Bubble(data.currentMessage, data.currentLineNumber, data.status, data.sender);
+    }
+
     public boolean canReceiveNpcReply(UUID viewerId, String currentPlayerId) {
         if (viewerId == null || currentPlayerId == null || currentPlayerId.isBlank()) {
             return true;
@@ -53,7 +68,7 @@ public class PlayerChatPreferences {
     }
 
     public void save(Path file) {
-        if (file == null) {
+        if (file == null || loadFailed) {
             return;
         }
         try {
@@ -61,34 +76,33 @@ public class PlayerChatPreferences {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            try (Writer writer = Files.newBufferedWriter(file)) {
-                GSON.toJson(this, writer);
-            }
+            AtomicFile.replace(file, GSON.toJson(this).getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             LOGGER.error("Failed to save CreatureChat player preferences to {}", file, e);
         }
     }
 
     public static PlayerChatPreferences load(Path file) {
-        if (file == null || !Files.exists(file)) {
+        if (file == null) {
             return new PlayerChatPreferences();
         }
         try (Reader reader = Files.newBufferedReader(file)) {
             PlayerChatPreferences preferences = GSON.fromJson(reader, PlayerChatPreferences.class);
             if (preferences == null) {
-                return new PlayerChatPreferences();
+                throw new JsonSyntaxException("Expected an object containing player preferences");
             }
-            preferences.postDeserialize();
+            if (preferences.showOtherNpcRepliesByPlayer == null) {
+                preferences.showOtherNpcRepliesByPlayer = new HashMap<>();
+            }
             return preferences;
-        } catch (Exception e) {
-            LOGGER.error("Failed to load CreatureChat player preferences from {}", file, e);
+        } catch (NoSuchFileException e) {
             return new PlayerChatPreferences();
-        }
-    }
-
-    private void postDeserialize() {
-        if (showOtherNpcRepliesByPlayer == null) {
-            showOtherNpcRepliesByPlayer = new HashMap<>();
+        } catch (Exception e) {
+            LOGGER.error("Could not load {}. Overhearing changes apply only to this session. "
+                    + "Restore or move the file and restart the server to resume saving preferences.", file, e);
+            PlayerChatPreferences preferences = new PlayerChatPreferences();
+            preferences.loadFailed = true;
+            return preferences;
         }
     }
 }

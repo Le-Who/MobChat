@@ -16,6 +16,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class GitHubReleaseSelectorTests {
 
     @Test
+    public void malformedAssetsCannotHideTheNextValidRelease() {
+        List<GitHubReleaseParser.Asset> assets = new java.util.ArrayList<>();
+        for (String version : List.of("2147483648.0.0", "5.0.0+1.21.5", "3.1.0")) {
+            String name = "creaturechat-" + version + "+1.20.1.jar";
+            assets.add(new GitHubReleaseParser.Asset(name, "https://example.invalid/jar"));
+            assets.add(new GitHubReleaseParser.Asset(name + ".sha512", "https://example.invalid/hash"));
+        }
+        var release = new GitHubReleaseParser.Release("v3.1.0", "stable", "", false, false, "", assets);
+        var selected = GitHubReleaseSelector.select(List.of(release), "creaturechat", "3.0.0", "1.20.1", false);
+        assertEquals("3.1.0+1.20.1", selected.orElseThrow().version());
+    }
+
+    @Test
     public void selectsNewestStableJarForCurrentMinecraftVersion() {
         List<GitHubReleaseParser.Release> releases = GitHubReleaseParser.parse("""
                 [

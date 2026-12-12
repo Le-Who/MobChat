@@ -37,7 +37,7 @@ public class GeminiUsageLimiterTests {
 
     @Test
     public void dailyUsagePersistsAcrossLimiterInstances() {
-        Path usagePath = tempDir.resolve("creaturechat_usage.json");
+        Path usagePath = tempDir.resolve("nested/creaturechat_usage.json");
         ConfigurationHandler.Config config = geminiConfig();
         config.setGeminiRequestsPerMinute(20);
         config.setGeminiRequestsPerDay(1);
@@ -64,6 +64,25 @@ public class GeminiUsageLimiterTests {
 
         assertTrue(limiter.tryReserve(config, config.getUrl(), "AIza-key-one", config.getActiveModel()).allowed());
         assertFalse(limiter.tryReserve(config, config.getUrl(), "AIza-key-two", config.getActiveModel()).allowed());
+    }
+
+    @Test
+    public void reservationCrossingMidnightUsesOneInstantForTheRetryDelay() {
+        ConfigurationHandler.Config config = geminiConfig();
+        config.setGeminiRequestsPerDay(1);
+        MutableClock clock = new MutableClock("2026-07-07T06:59:30Z");
+        ApiUsageLimiter limiter = new ApiUsageLimiter(clock);
+        String url = config.getUrl();
+        String key = config.getActiveApiKey();
+        String model = config.getActiveModel();
+        assertTrue(limiter.tryReserve(config, url, key, model).allowed());
+
+        clock.set("2026-07-07T06:59:59.999Z");
+        clock.advanceMillis = 1;
+        ApiUsageLimiter.Reservation denied = limiter.tryReserve(config, url, key, model);
+        assertEquals("daily-limit", denied.reason());
+        assertEquals(1L, denied.retryAfterMillis());
+        assertTrue(limiter.tryReserve(config, url, key, model).allowed());
     }
 
     @Test
@@ -117,6 +136,7 @@ public class GeminiUsageLimiterTests {
 
     private static final class MutableClock extends Clock {
         private Instant instant;
+        private long advanceMillis;
 
         private MutableClock(String instant) {
             set(instant);
@@ -133,12 +153,14 @@ public class GeminiUsageLimiterTests {
 
         @Override
         public Clock withZone(ZoneId zone) {
-            return Clock.fixed(instant, zone);
+            return Clock.fixed(instant(), zone);
         }
 
         @Override
         public Instant instant() {
-            return instant;
+            Instant current = instant;
+            instant = instant.plusMillis(advanceMillis);
+            return current;
         }
     }
 }

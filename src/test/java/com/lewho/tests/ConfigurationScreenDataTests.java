@@ -11,6 +11,16 @@ import static org.junit.jupiter.api.Assertions.*;
 public class ConfigurationScreenDataTests {
 
     @Test
+    public void shortKeysNeverAppearInTheSetupHint() {
+        ConfigurationHandler.Config config = new ConfigurationHandler.Config();
+        config.setApiKey("QwX7,XYZ,fake-long-key");
+        String hint = ConfigurationScreenData.fromConfig(config).maskedApiKeys();
+        assertTrue(hint.contains("3 key(s)"));
+        assertFalse(hint.contains("QwX7"));
+        assertFalse(hint.contains("XYZ"));
+    }
+
+    @Test
     public void openDataDoesNotExposeStoredApiKeys() {
         ConfigurationHandler.Config config = new ConfigurationHandler.Config();
         config.setApiKey("sk-secret-1234567890,AI-secret-0987654321");

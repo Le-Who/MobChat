@@ -15,11 +15,16 @@ public class EntityChatDataLight {
     public Map<String, PlayerData> players;
 
     public EntityChatDataLight(EntityChatData fullData, String playerId, String playerName) {
+        this(fullData, playerId, playerName, new PlayerChatPreferences.Bubble(
+                fullData.currentMessage, fullData.currentLineNumber, fullData.status, fullData.sender));
+    }
+
+    EntityChatDataLight(EntityChatData fullData, String playerId, String playerName, PlayerChatPreferences.Bubble bubble) {
         this.entityId = fullData.entityId;
-        this.currentMessage = fullData.currentMessage;
-        this.currentLineNumber = fullData.currentLineNumber;
-        this.status = fullData.status;
-        this.sender = fullData.sender;
+        this.currentMessage = bubble.message();
+        this.currentLineNumber = bubble.line();
+        this.status = bubble.status();
+        this.sender = bubble.sender();
 
         this.players = new HashMap<>();
         this.players.put(playerId, fullData.getPlayerDataForDisplay(playerId, playerName));

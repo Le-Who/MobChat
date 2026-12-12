@@ -172,14 +172,13 @@ public class ClientPackets {
                 ChatDataManager chatDataManager = ChatDataManager.getClientInstance();
                 EntityChatData chatData = chatDataManager.getOrCreateChatData(entityId.toString());
 
-                if (!message.isEmpty()) {
-                    chatData.currentMessage = message;
-                }
+                chatData.currentMessage = message;
                 chatData.currentLineNumber = line;
                 chatData.status = status;
                 chatData.sender = sender;
                 chatData.players = players;
 
+                if (message.isEmpty()) return;
                 Mob entity = ClientEntityFinder.getEntityByUUID(client.level, entityId);
                 if (entity != null) {
                     playNearbyUISound(client, entity, 0.2f);

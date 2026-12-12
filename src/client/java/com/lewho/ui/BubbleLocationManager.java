@@ -3,46 +3,52 @@
 // Assets CC-BY-NC-SA-4.0; CreatureChat™ trademark © lewho LLC - unauthorized use prohibited
 package com.lewho.ui;
 
-import java.util.Collections;
-import java.util.List;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionfc;
+import org.joml.Vector3d;
+
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import net.minecraft.world.phys.Vec3;
 
 public class BubbleLocationManager {
     private static final Map<UUID, BubbleData> bubbleDataMap = new ConcurrentHashMap<>();
 
-    public static void updateBubbleData(UUID entityId, Vec3 position, double width, double height, double yaw, double pitch) {
-        bubbleDataMap.put(entityId, new BubbleData(position, width, height, yaw, pitch));
+    enum Region { LEFT, RIGHT, TOP }
+
+    record Hit(UUID entityId, Region region) {}
+
+    private record BubbleData(Vec3 position, double width, double height, Quaternionfc rotation) {}
+
+    static void updateBubbleData(UUID entityId, Vec3 position, double width, double height, Quaternionfc rotation) {
+        bubbleDataMap.put(entityId, new BubbleData(position, width, height, rotation));
     }
 
-    public static BubbleData getBubbleData(UUID entityId) {
-        return bubbleDataMap.get(entityId);
-    }
+    static Hit closestHit(Vec3 origin, Vec3 direction) {
+        Hit hit = null;
+        double closest = Double.POSITIVE_INFINITY;
+        Vector3d start = new Vector3d();
+        Vector3d ray = new Vector3d();
+        for (var entry : bubbleDataMap.entrySet()) {
+            BubbleData bubble = entry.getValue();
+            bubble.rotation.transformInverse(direction.x, direction.y, direction.z, ray);
+            if (Math.abs(ray.z) < 1e-6) continue;
+            Vec3 position = bubble.position;
+            bubble.rotation.transformInverse(origin.x - position.x, origin.y - position.y, origin.z - position.z, start);
+            double distance = -start.z / ray.z;
+            if (distance <= 1e-6 || distance >= closest) continue;
 
-    public static class BubbleData {
-        public final Vec3 position;
-        public final double width;
-        public final double height;
-        public final double yaw;
-        public final double pitch;
-
-        public BubbleData(Vec3 position, double width, double height, double yaw, double pitch) {
-            this.position = position;
-            this.width = width;
-            this.height = height;
-            this.yaw = yaw;
-            this.pitch = pitch;
+            double x = -(start.x + distance * ray.x);
+            double y = start.y + distance * ray.y;
+            if (Math.abs(x) > bubble.width / 2 || y < 0 || y > bubble.height) continue;
+            Region region = y > 0.70 * bubble.height ? Region.TOP : x < -0.5 ? Region.LEFT : Region.RIGHT;
+            hit = new Hit(entry.getKey(), region);
+            closest = distance;
         }
+        return hit;
     }
 
-    public static void performCleanup(List<UUID> activeEntityIds) {
-        bubbleDataMap.keySet().retainAll(activeEntityIds);
-    }
-
-    public static Map<UUID, BubbleData> getAllBubbleData() {
-        return Collections.unmodifiableMap(bubbleDataMap);
+    static void clear() {
+        bubbleDataMap.clear();
     }
 }
-

@@ -12,6 +12,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class EntityChatDataCharacterSheetTests {
 
     @Test
+    public void propertiesMatchWholeLabelsAndStopAtTheLineBoundary() {
+        EntityChatData data = new EntityChatData("entity-id");
+        data.characterSheet = "- Dislikes: salt\r\n  LIKES: jam: plum\r\n- Likes: tea\n- Village: 0\n"
+                + "- Short Greeting:  \n- Background: traveler\n- Greeting: \"Welcome!\"";
+        assertEquals("jam: plum", data.getCharacterProp("Likes"));
+        assertEquals("N/A", data.getCharacterProp("Age"));
+        assertEquals("Welcome!", data.getShortGreetingOrFallback("Hi"));
+        data.characterSheet = "Name: Ash\n- Age: 42";
+        assertEquals("42", data.getCharacterProp("age"));
+        assertEquals("N/A", data.getCharacterProp("Likes"));
+        assertEquals("Hi", data.getShortGreetingOrFallback("Hi"));
+    }
+
+    @Test
     public void shortGreetingFallsBackWhenPropertyIsMissing() {
         EntityChatData data = new EntityChatData("entity-id");
         data.characterSheet = """
@@ -106,5 +120,15 @@ public class EntityChatDataCharacterSheetTests {
                 """;
 
         assertEquals(legacySheet.trim(), CharacterSheetNormalizer.normalize(legacySheet));
+    }
+
+    @Test
+    public void truncatedCharacterKeepsLongCompleteFieldsAndIgnoresIncompleteLists() {
+        String background = "A".repeat(32_768);
+        String sheet = CharacterSheetNormalizer.normalize("{\"name\":\"Ash\",\"greeting\":\"Hi\","
+                + "\"background\":\"" + background + "\",\"skills\":[\"lost\"");
+        assertTrue(sheet.contains("- Background: " + background));
+        assertTrue(sheet.contains("- Short Greeting: \"Hi\""));
+        assertTrue(sheet.contains("- Skills: N/A"));
     }
 }

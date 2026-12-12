@@ -23,6 +23,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 
 
 public class ConfigurationHandler {
@@ -70,6 +72,14 @@ public class ConfigurationHandler {
             if (config == null) {
                 throw new JsonSyntaxException("Expected a configuration object");
             }
+            config.apiKey = Objects.requireNonNullElse(config.apiKey, "");
+            config.model = Objects.requireNonNullElse(config.model, "");
+            config.url = Objects.requireNonNullElse(config.url, "");
+            config.story = Objects.requireNonNullElse(config.story, "");
+            if (config.whitelist == null) config.whitelist = new ArrayList<>();
+            if (config.blacklist == null) config.blacklist = new ArrayList<>();
+            config.whitelist.removeIf(Objects::isNull);
+            config.blacklist.removeIf(Objects::isNull);
             Path parent = filePath.getParent();
             config.setUsageDataPath((parent == null ? Paths.get(".") : parent).resolve("creaturechat_usage.json"));
             return config;
@@ -125,76 +135,41 @@ public class ConfigurationHandler {
         private transient int currentModelIndex = 0;
         private transient Path usageDataPath = DEFAULT_USAGE_DATA_PATH;
 
-        private String[] parseCsv(String value) {
-            if (value == null || value.trim().isEmpty()) {
-                return new String[0];
-            }
-            String[] parts = value.split(",");
-            List<String> validValues = new ArrayList<>();
-            for (String p : parts) {
-                String trimmed = p.trim();
-                if (!trimmed.isEmpty()) {
-                    validValues.add(trimmed);
-                }
-            }
-            return validValues.toArray(new String[0]);
-        }
-
-        private String[] parseApiKeys() {
-            return parseCsv(apiKey);
-        }
-
-        private String[] parseModels() {
-            return parseCsv(model);
-        }
+        private transient List<String> keys;
+        private transient List<String> models;
 
         public String getActiveApiKey() {
-            String[] keys = parseApiKeys();
-            if (keys.length == 0) {
-                return "";
-            }
-            if (currentKeyIndex < 0 || currentKeyIndex >= keys.length) {
-                currentKeyIndex = 0;
-            }
-            return keys[currentKeyIndex];
+            return getApiKeyCount() == 0 ? "" : keys.get(currentKeyIndex);
         }
 
         public void rotateApiKey() {
-            String[] keys = parseApiKeys();
-            if (keys.length > 0) {
-                currentKeyIndex = (currentKeyIndex + 1) % keys.length;
-            }
+            int count = getApiKeyCount();
+            if (count > 0) currentKeyIndex = (currentKeyIndex + 1) % count;
         }
 
         public int getApiKeyCount() {
-            return parseApiKeys().length;
+            if (keys == null) keys = ConfigurationPresets.splitCsv(apiKey);
+            return keys.size();
         }
 
         public String getActiveModel() {
-            String[] models = parseModels();
-            if (models.length == 0) {
-                return "";
-            }
-            if (currentModelIndex < 0 || currentModelIndex >= models.length) {
-                currentModelIndex = 0;
-            }
-            return models[currentModelIndex];
+            return getModelCount() == 0 ? "" : models.get(currentModelIndex);
         }
 
         public void rotateModel() {
-            String[] models = parseModels();
-            if (models.length > 0) {
-                currentModelIndex = (currentModelIndex + 1) % models.length;
-            }
+            int count = getModelCount();
+            if (count > 0) currentModelIndex = (currentModelIndex + 1) % count;
         }
 
         public int getModelCount() {
-            return parseModels().length;
+            if (models == null) models = ConfigurationPresets.splitCsv(model);
+            return models.size();
         }
 
         public String getApiKey() { return apiKey; }
         public void setApiKey(String apiKey) {
             this.apiKey = apiKey;
+            keys = null;
             this.currentKeyIndex = 0;
             String activeKey = getActiveApiKey();
             if (activeKey.startsWith("sk-") && !activeKey.startsWith("sk-or-") && isOpenAiUrl(url)) {
@@ -212,6 +187,7 @@ public class ConfigurationHandler {
         public String getModel() { return model; }
         public void setModel(String model) {
             this.model = model;
+            models = null;
             this.currentModelIndex = 0;
         }
 
@@ -227,7 +203,7 @@ public class ConfigurationHandler {
             if (value == null || value.trim().isEmpty()) {
                 return "auto";
             }
-            String normalized = value.trim().toLowerCase();
+            String normalized = value.trim().toLowerCase(Locale.ROOT);
             return switch (normalized) {
                 case "minimal", "low", "medium", "high" -> normalized;
                 default -> "auto";
@@ -238,7 +214,7 @@ public class ConfigurationHandler {
             if (value == null || value.trim().isEmpty()) {
                 return "per_key";
             }
-            String normalized = value.trim().toLowerCase();
+            String normalized = value.trim().toLowerCase(Locale.ROOT);
             return switch (normalized) {
                 case "shared", "global", "project" -> "shared";
                 default -> "per_key";
@@ -338,7 +314,7 @@ public class ConfigurationHandler {
             if (code == null || code.isBlank() || code.equalsIgnoreCase("auto")) {
                 this.generationLanguage = "";
             } else {
-                this.generationLanguage = code.trim().toLowerCase();
+                this.generationLanguage = code.trim().toLowerCase(Locale.ROOT);
             }
         }
     }

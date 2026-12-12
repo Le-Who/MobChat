@@ -51,7 +51,7 @@ public class ChatScreen extends ScreenHelper {
     private Button sendButton;
     private Button cancelButton;
     private Entity screenEntity;
-    private List<ChatHistoryEntry> historyEntries = new ArrayList<>();
+    private List<HistoryLine> historyLines = List.of();
     private int historyScrollLine = Integer.MAX_VALUE;
     private int historyX;
     private int historyY;
@@ -60,7 +60,7 @@ public class ChatScreen extends ScreenHelper {
     private final Component labelText = CCText.UI_ENTER_MESSAGE.comp();
     private static final TextureLoader textures = new TextureLoader();
 
-    private record HistoryLine(String text, int color) {
+    private record HistoryLine(Component text, int color) {
     }
 
     public ChatScreen(Entity entity, Player player) {
@@ -89,14 +89,14 @@ public class ChatScreen extends ScreenHelper {
         int inputX = bgX + TEXT_INPUT_MARGIN_X;
         int inputY = bgY + TEXT_INPUT_MARGIN_TOP;
         int inputW = BG_WIDTH - TEXT_INPUT_MARGIN_X * 2;
-        textField = new EditBox(
-                font,
-                inputX, inputY,
-                inputW, TEXT_INPUT_HEIGHT,
-                Component.literal("")
-        );
-        textField.setMaxLength(ChatDataManager.MAX_CHAR_IN_USER_MESSAGE);
-        textField.setResponder(this::onTextChanged);
+        if (textField == null) {
+            textField = new EditBox(font, inputX, inputY, inputW, TEXT_INPUT_HEIGHT, Component.empty());
+            textField.setMaxLength(ChatDataManager.MAX_CHAR_IN_USER_MESSAGE);
+            textField.setResponder(this::onTextChanged);
+        } else {
+            textField.setX(inputX);
+            textField.setY(inputY);
+        }
         setFocused(textField);
         addRenderableWidget(textField);
 
@@ -124,7 +124,7 @@ public class ChatScreen extends ScreenHelper {
                 widget -> sendChatMessage(),
                 widget -> Component.empty()
         );
-        sendButton.active = false;
+        onTextChanged(textField.getValue());
         addRenderableWidget(sendButton);
     }
 
@@ -132,7 +132,7 @@ public class ChatScreen extends ScreenHelper {
         if (screenEntity == null || entityId == null || !screenEntity.getUUID().equals(entityId)) {
             return;
         }
-        historyEntries = entries == null ? new ArrayList<>() : new ArrayList<>(entries);
+        historyLines = entries == null ? List.of() : wrapHistory(entries);
         historyScrollLine = Integer.MAX_VALUE;
     }
 
@@ -155,42 +155,41 @@ public class ChatScreen extends ScreenHelper {
         int titleY = historyY + 5;
         context.drawString(this.font, CCText.UI_HISTORY_TITLE.comp(), titleX, titleY, HISTORY_COLOR_TITLE);
 
-        List<HistoryLine> lines = getHistoryLines();
         int lineHeight = this.font.lineHeight + HISTORY_LINE_SPACING;
         int firstLineY = titleY + this.font.lineHeight + 5;
         int visibleLines = Math.max(1, (historyY + historyHeight - 5 - firstLineY) / lineHeight);
-        int maxScroll = Math.max(0, lines.size() - visibleLines);
+        int maxScroll = Math.max(0, historyLines.size() - visibleLines);
         historyScrollLine = Math.max(0, Math.min(historyScrollLine, maxScroll));
 
-        if (lines.isEmpty()) {
+        if (historyLines.isEmpty()) {
             context.drawString(this.font, CCText.UI_HISTORY_EMPTY.comp(), titleX, firstLineY, HISTORY_COLOR_EMPTY);
             return;
         }
 
-        int end = Math.min(lines.size(), historyScrollLine + visibleLines);
+        int end = Math.min(historyLines.size(), historyScrollLine + visibleLines);
         int y = firstLineY;
         for (int i = historyScrollLine; i < end; i++) {
-            HistoryLine line = lines.get(i);
-            context.drawString(this.font, line.text(), titleX, y, line.color());
+            HistoryLine line = historyLines.get(i);
+            context.drawString(this.font, line.text().getString(), titleX, y, line.color());
             y += lineHeight;
         }
     }
 
-    private List<HistoryLine> getHistoryLines() {
+    private static List<HistoryLine> wrapHistory(List<ChatHistoryEntry> entries) {
         List<HistoryLine> lines = new ArrayList<>();
-        for (ChatHistoryEntry entry : historyEntries) {
+        for (ChatHistoryEntry entry : entries) {
             String message = entry.message() == null ? "" : entry.message().replace('\n', ' ').replace('\r', ' ').trim();
             if (message.isEmpty()) {
                 continue;
             }
 
             boolean npc = entry.sender() == ChatDataManager.ChatSender.ASSISTANT;
-            String speaker = npc
-                    ? CCText.UI_HISTORY_NPC.comp().getString()
-                    : (entry.name() == null || entry.name().isBlank() ? CCText.UI_HISTORY_PLAYER.comp().getString() : entry.name());
-            lines.add(new HistoryLine(speaker + ":", npc ? HISTORY_COLOR_NPC : HISTORY_COLOR_PLAYER));
+            var speaker = npc ? CCText.UI_HISTORY_NPC.comp()
+                    : entry.name() == null || entry.name().isBlank()
+                            ? CCText.UI_HISTORY_PLAYER.comp() : Component.literal(entry.name());
+            lines.add(new HistoryLine(speaker.append(":"), npc ? HISTORY_COLOR_NPC : HISTORY_COLOR_PLAYER));
             for (String line : LineWrapper.wrapLines(message, HISTORY_LINE_CHARS - 2)) {
-                lines.add(new HistoryLine("  " + line, HISTORY_COLOR_MESSAGE));
+                lines.add(new HistoryLine(Component.literal("  " + line), HISTORY_COLOR_MESSAGE));
             }
         }
         return lines;

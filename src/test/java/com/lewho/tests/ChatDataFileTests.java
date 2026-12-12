@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 import com.lewho.chat.ChatDataFile;
 import com.lewho.chat.ChatSession;
 import com.lewho.chat.EntityChatData;
+import com.lewho.chat.LivingEntityChatHooks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -24,6 +25,73 @@ import static org.junit.jupiter.api.Assertions.*;
 public class ChatDataFileTests {
     @TempDir
     Path directory;
+
+    @Test
+    public void socialEventsSurviveBeforeTheFirstGreeting() throws Exception {
+        ChatDataFile file = new ChatDataFile(directory.resolve("chatdata.json"));
+        EntityChatData hurt = new EntityChatData("hurt");
+        assertFalse(LivingEntityChatHooks.recordDamageReaction(hurt, "uuid", "Kim", null));
+        EntityChatData empty = new EntityChatData("empty");
+        EntityChatData dead = new EntityChatData("dead");
+        LivingEntityChatHooks.recordDamageReaction(dead, "uuid", "Kim", null);
+        dead.death = 1L;
+        assertTrue(file.save(Map.of("hurt", hurt, "empty", empty, "dead", dead)));
+        var loaded = file.load();
+        assertEquals(Set.of("hurt"), loaded.keySet());
+        assertEquals(1, loaded.get("hurt").getPlayerData("uuid").harmfulActions);
+        assertTrue(file.save(loaded));
+        assertEquals(1, file.load().get("hurt").getPlayerData("uuid").socialEventCount);
+    }
+
+    @Test
+    public void loadBoundsBothCurrentAndInheritedFriendship() throws Exception {
+        Path save = directory.resolve("chatdata.json");
+        Files.writeString(save, """
+                {"npc":{"playerId":"old","friendship":-2147483648,
+                        "players":{"current":{"friendship":2147483647},"known":{"friendship":2}}}}
+                """);
+        EntityChatData data = new ChatDataFile(save).load().get("npc");
+        assertEquals(3, data.getPlayerData("current").friendship);
+        assertEquals(2, data.getPlayerData("known").friendship);
+        assertEquals(-3, data.getPlayerData("new").friendship);
+    }
+
+    @Test
+    public void truncationPreservesUnicodeAtMemoryAndSocialBoundaries() throws Exception {
+        String prefix = "a".repeat(176);
+        String input = prefix + "😃abc";
+        EntityChatData data = new EntityChatData("npc");
+        data.characterSheet = "Name: Ash";
+        data.getPlayerData("Kim").recordSocialEvent(com.lewho.chat.SocialEventType.GIFT_GIVEN, input);
+        data.memories.add(input);
+        data.postDeserializeInitialization();
+        assertEquals(prefix + "...", data.memoryEntries.get(0).text);
+        assertEquals(prefix + "...", data.getPlayerData("Kim").socialSummary);
+        assertEquals("😃...", EntityChatData.truncateString("😃abcd", 5));
+        assertEquals("", EntityChatData.truncateString("😃", 1));
+        assertEquals("", EntityChatData.truncateString("a", 0));
+    }
+
+    @Test
+    public void incompleteLegacySaveRemainsUsableAfterReload() throws Exception {
+        Path save = directory.resolve("chatdata.json");
+        Files.writeString(save, """
+                {"npc":{"playerId":"old-player","status":"DISPLAY","players":{"Sam":null},
+                        "previousMessages":[null,{},{"message":"Hi","sender":"USER"}],
+                        "memoryEntries":[{},null,{"text":"Player gave a gift"}]}}
+                """);
+        ChatDataFile file = new ChatDataFile(save);
+        var data = file.load();
+        EntityChatData npc = data.get("npc");
+        assertEquals("npc", npc.entityId);
+        assertEquals(0, npc.getPlayerData("uuid", "Sam").friendship);
+        assertEquals(1, npc.previousMessages.size());
+        assertEquals("Hi", npc.previousMessages.get(0).message);
+        assertEquals("[gift] Player gave a gift", npc.memoryEntries.get(0).toPromptString());
+        npc.rememberRumor("new fact");
+        assertTrue(file.save(data));
+        assertEquals(2, file.load().get("npc").memories.size());
+    }
 
     @Test
     public void serializationFailurePreservesLastCompleteSave() throws Exception {

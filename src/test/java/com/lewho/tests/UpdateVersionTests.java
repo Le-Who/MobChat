@@ -19,6 +19,14 @@ public class UpdateVersionTests {
     }
 
     @Test
+    public void aStableBuildSupersedesItsPreviewAndOverflowingVersionsAreSkipped() {
+        assertTrue(UpdateVersion.isNewer("v4.0.0+1.20.1", "4.0.0-rc.1+1.20.1"));
+        assertFalse(UpdateVersion.isNewer("4.0.0-rc.1", "4.0.0"));
+        assertTrue(UpdateVersion.isNewer("4.0.0-rc.10", "4.0.0-rc.9"));
+        assertFalse(UpdateVersion.isNewer("2147483648.0.0+1.20.1", "3.0.0+1.20.1"));
+    }
+
+    @Test
     public void minecraftVersionIsExtractedFromBuildMetadata() {
         assertEquals("1.20.1", UpdateVersion.minecraftVersion("3.0.0+1.20.1"));
         assertEquals("", UpdateVersion.minecraftVersion("3.0.0"));

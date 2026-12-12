@@ -6,6 +6,29 @@ All notable changes to **CreatureChat™** are documented in this file. The form
 
 ## Unreleased
 
+## [3.1.4] - 2026-12-12
+
+### Changed
+
+- Reuse the character sheet index across requests. Match complete labels so, for example, `Dislikes` cannot supply `Likes`.
+- Prepare AI requests from the recent messages that fit the context budget. The complete conversation stays in the world save.
+- Look up loaded mobs by UUID and reuse bubble layout while its text and width stay the same.
+
+### Fixed
+
+- Keep a slow provider request from blocking all other conversations on a small CPU allocation. Report a busy server when 16 provider requests are already running.
+- Align bubble clicks with the rendered controls at steep angles, keep chat drafts on resize and clear typing on disconnect.
+- Preserve social events before the first greeting, handle invalid saved friendship and UUID values, and protect unreadable overhearing preferences from automatic saves.
+- Keep equipment separate from pickups and storage. Prevent locked views from dropping stacks, recheck access and preserve occupied slots when importing horse chests again.
+- Count reached waypoints for guided tours and end blocked tours without announcing arrival.
+- Keep players' relationships independent when loading a legacy shared friendship value. Recover incomplete history entries and enforce the memory limits on load.
+- Respect protection when evaluating a later attack in the same reply. Recognize mixed-case legacy action tags consistently.
+- Clear stale bubbles for viewers with overhearing disabled. Keep page and visibility controls from changing a pending request, and handle narrow lines containing wide characters.
+- Ignore invalid entity IDs and non-mob targets in chat controls. Bound provider timeouts to prevent zero or overflowing millisecond values.
+- Recover complete text fields from long truncated responses and ignore oversized legacy action arguments without losing the rest of the reply.
+- Mask short keys in setup. Calculate Gemini retry delays from a single clock reading at the daily reset. Use temporary files when saving preferences and usage counts.
+- Skip malformed or incompatible update candidates and recognize stable releases as newer than their previews.
+
 ## [3.1.3] - 2026-11-25
 
 ### Fixed

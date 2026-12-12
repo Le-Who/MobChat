@@ -4,7 +4,6 @@
 package com.lewho.mixin;
 
 import com.lewho.chat.ChatDataManager;
-import com.lewho.chat.EntityChatData;
 import net.minecraft.world.entity.npc.WanderingTrader;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -18,9 +17,7 @@ public abstract class MixinWanderingTrader {
     private void preventTraderDespawn(CallbackInfo ci) {
         WanderingTrader trader = (WanderingTrader) (Object) this;
 
-        EntityChatData chatData = ChatDataManager.getServerInstance().getOrCreateChatData(trader.getStringUUID());
-
-        if (!chatData.characterSheet.isEmpty()) {
+        if (ChatDataManager.getServerInstance().hasCharacter(trader.getStringUUID())) {
             ci.cancel();
         }
     }

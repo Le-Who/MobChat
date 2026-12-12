@@ -23,6 +23,27 @@ public class GameplayChatHooksTests {
     }
 
     @Test
+    public void checkingForCharactersLeavesUntouchedEntitiesOutOfTheLoginSnapshot() {
+        ChatDataManager manager = ChatDataManager.getServerInstance();
+        for (int i = 0; i < 1000; i++) assertFalse(manager.hasCharacter("entity-" + i));
+        assertEquals("{}", manager.GetLightChatData("viewer"));
+        manager.getOrCreateChatData("known").characterSheet = "Name: Ash";
+        assertTrue(manager.hasCharacter("known"));
+    }
+
+    @Test
+    public void lookingForFriendsDoesNotCreateOrMigrateRelationships() {
+        EntityChatData data = new EntityChatData("mob");
+        assertFalse(LivingEntityChatHooks.isFriendlyTo(data, "uuid-a", "Alex"));
+        assertTrue(data.players.isEmpty());
+        PlayerData legacy = data.getPlayerData("Alex");
+        legacy.friendship = 2;
+        assertTrue(LivingEntityChatHooks.isFriendlyTo(data, "uuid-a", "Alex"));
+        assertSame(legacy, data.players.get("Alex"));
+        assertFalse(LivingEntityChatHooks.isFriendlyTo(null, "uuid-b", "Sam"));
+    }
+
+    @Test
     public void friendlyTargetingUsesUuidEvenWhenNameEntryDisagrees() {
         EntityChatData data = new EntityChatData("mob");
         data.getPlayerData("player-uuid", "Alex").friendship = 3;

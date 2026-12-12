@@ -5,16 +5,15 @@ package com.lewho.utils;
 
 import java.util.UUID;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.LivingEntity;
 
 public class ServerEntityFinder {
     public static LivingEntity getEntityByUUID(ServerLevel world, UUID uuid) {
-        for (Entity entity : world.getAllEntities()) {
-            if (entity.getUUID().equals(uuid) && entity instanceof LivingEntity) {
-                return (LivingEntity) entity;
-            }
-        }
-        return null;
+        return world.getEntity(uuid) instanceof LivingEntity living ? living : null;
+    }
+
+    public static Mob getMobByUUID(ServerLevel world, UUID uuid) {
+        return getEntityByUUID(world, uuid) instanceof Mob mob ? mob : null;
     }
 }

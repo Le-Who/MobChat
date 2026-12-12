@@ -4,7 +4,6 @@
 package com.lewho.mixin;
 
 import com.lewho.chat.ChatDataManager;
-import com.lewho.chat.EntityChatData;
 import com.lewho.chat.LivingEntityChatHooks;
 import com.lewho.network.ServerPackets;
 import net.minecraft.network.chat.Component;
@@ -21,11 +20,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(LivingEntity.class)
 public class MixinLivingEntity {
-
-    private EntityChatData getChatData(LivingEntity entity) {
-        ChatDataManager chatDataManager = ChatDataManager.getServerInstance();
-        return chatDataManager.getOrCreateChatData(entity.getStringUUID());
-    }
 
     @Inject(method = "canAttack(Lnet/minecraft/world/entity/LivingEntity;)Z", at = @At("HEAD"), cancellable = true)
     private void modifyCanTarget(LivingEntity target, CallbackInfoReturnable<Boolean> cir) {
@@ -53,8 +47,7 @@ public class MixinLivingEntity {
                 return;
             }
 
-            EntityChatData chatData = getChatData(entity);
-            if (chatData != null && !chatData.characterSheet.isEmpty()) {
+            if (ChatDataManager.getServerInstance().hasCharacter(entity.getStringUUID())) {
                 Component deathMessage = entity.getCombatTracker().getDeathMessage();
                 ServerPackets.BroadcastMessage(deathMessage);
             }

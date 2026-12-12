@@ -213,15 +213,19 @@ Useful runtime knobs:
 /creaturechat url set "<url>"
 ```
 
+MobChat can run up to 16 provider requests at once, including retries. If every worker is busy, a new request fails immediately with a message asking you to try again. This local limit does not use a provider request or switch API keys. The provider's own quotas still apply.
+
 Damage-triggered AI replies have their own cooldown. Suppressed hits are summarized into the next allowed damage reaction so long fights do not generate a request for every hit.
 
 ## Player Chat Controls
 
-Look at a mob and right-click its chat bubble to start a greeting. Use the bubble controls to change pages, hide/redisplay the bubble, or open the chat input on the last page. The chat screen shows recent messages; sending a message closes it. Initial contact with an unconfigured mob creates its character before normal conversation.
+Look at a mob and right-click its chat bubble to start a greeting. Use the bubble controls to change pages, hide/redisplay the bubble, or open the chat input on the last page. The chat screen shows recent messages and keeps your draft when you resize the window. Sending a message closes the screen. Initial contact with an unconfigured mob creates its character before normal conversation.
 
 Shift-right-click an eligible mob to open its inventory. Ordinary inventory slots require positive friendship, and the mob's hand slots require friendship level 3. Villager and tameable interactions retain their own restrictions. For eligible mounts, the inventory key can open the mob menu while riding. Giving, showing or taking items can affect the relationship and trigger a rate-limited reaction.
 
-The inventory distinguishes items with different names, damage, or other item data. A player-directed goal pauses while its target is dead, offline, or in another dimension. The mob can resume the goal when that player returns to its dimension.
+The menu closes if your access level changes or the mob changes its equipment outside the menu. Reopen it to see the current slots. Stored items are separate from equipped items, even when both stacks look identical. If the mob has more than 13 stored stacks, opening an unlocked inventory drops any stacks that cannot fit beside the two hand slots. A locked view leaves the stacks in place.
+
+Mobs remember damage from before their first greeting across saves. A player-directed goal pauses while its target is dead, offline, or in another dimension. The mob can resume the goal when that player returns to its dimension. A blocked guide eventually stops the tour without announcing arrival.
 
 Players can choose whether NPC replies to other players are shown in their own CreatureChat bubble sync and normal chat feed:
 
@@ -232,6 +236,10 @@ Players can choose whether NPC replies to other players are shown in their own C
 ```
 
 The preference is saved per player in the server world's `creaturechat_player_prefs.json`. Your own NPC conversations remain visible even when overhearing is off. If `/creaturechat send_to_chat` is enabled, NPC replies are sent to the normal chat only for players allowed by this preference.
+
+If the server logs an error reading the preference file, overhearing starts on and changes last only for that session. The server preserves the file. Restore it from a backup or move it aside, then restart the server to resume saving preferences.
+
+When a reply to another player is hidden, the waiting bubble clears. Right-click the empty chat icon to open your own conversation. Page and visibility controls are unavailable while a request is pending.
 
 When you open the mob chat input screen, it requests and shows the recent message history for that mob. The full history is not sent during login; clients request only the selected mob's recent entries. Each mob's history, character and memories are shared across players, while friendship is per player. Overhearing is a display preference; it does not create separate private conversation histories.
 

@@ -3,6 +3,9 @@
 package com.lewho.tests;
 
 import com.lewho.chat.ChatGPTRequest;
+import com.lewho.chat.ChatDataManager.ChatSender;
+import com.lewho.chat.ChatMessage;
+import com.google.gson.JsonParser;
 import com.lewho.commands.ConfigurationHandler;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -13,6 +16,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.AbstractList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -23,6 +27,45 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ChatGPTRequestStructuredOutputTests {
     private static final String PATH = "/v1/chat/completions";
+
+    @Test
+    public void snapshotExpandsAndCopiesOnlyTheNewestFittingHistory() throws Exception {
+        List<String> bodies = new ArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(PATH, exchange -> handleSuccess(exchange, bodies));
+        server.start();
+        try {
+            ConfigurationHandler.Config config = new ConfigurationHandler.Config();
+            config.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + PATH);
+            config.setApiKey("test-key");
+            config.setModel("local-test");
+            config.setMaxOutputTokens(1024);
+            config.setMaxContextTokens(1034);
+            config.setPercentOfContext(1.0);
+            ChatMessage last = new ChatMessage("{{who}}", ChatSender.USER, "Alex");
+            List<ChatMessage> history = new AbstractList<>() {
+                public int size() { return 10000; }
+                public ChatMessage get(int i) {
+                    return switch (i) {
+                        case 9999 -> last;
+                        case 9998 -> new ChatMessage("Hi", ChatSender.ASSISTANT, "Alex");
+                        case 9997 -> new ChatMessage("too old", ChatSender.USER, "Alex");
+                        default -> throw new AssertionError("Read beyond the context window at " + i);
+                    };
+                }
+            };
+            var response = ChatGPTRequest.fetchMessageFromChatGPT(config, "NPC", java.util.Map.of("who", "Alex"),
+                    history, ChatGPTRequest.StructuredOutputMode.CHAT);
+            last.message = "changed";
+            assertEquals("{\"message\":\"ok\",\"actions\":[]}", response.join());
+            var messages = JsonParser.parseString(bodies.get(0)).getAsJsonObject().getAsJsonArray("messages");
+            assertEquals(3, messages.size());
+            assertEquals("Hi", messages.get(1).getAsJsonObject().get("content").getAsString());
+            assertEquals("Alex", messages.get(2).getAsJsonObject().get("content").getAsString());
+        } finally {
+            server.stop(0);
+        }
+    }
 
     @Test
     public void jsonModeUsesStructuredResponseSchema() throws Exception {
@@ -91,6 +134,32 @@ public class ChatGPTRequestStructuredOutputTests {
         assertTrue(body.contains("\"speaking_style\""));
         assertTrue(body.contains("\"class_name\""));
         assertTrue(!body.contains("\"actions\""));
+    }
+
+    @Test
+    public void systemPromptPreservesOrderedSubstitutionAndLiteralText() throws Exception {
+        List<String> bodies = new ArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(PATH, exchange -> handleSuccess(exchange, bodies));
+        server.start();
+        try {
+            ConfigurationHandler.Config config = new ConfigurationHandler.Config();
+            config.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + PATH);
+            config.setApiKey("test-key");
+            config.setModel("local-test");
+            HashMap<String, String> context = new HashMap<>();
+            context.put("a", "{{b}}");
+            context.put("b", "$1\\Steve");
+            context.put("c", "");
+            for (String template : List.of("{{b}}{{c}} {{b}}!", "{{a}}", "{{unknown}} {{b}} {{", "{{a{{b}}}}")) {
+                ChatGPTRequest.fetchMessageFromChatGPT(config, template, context, List.of(), true).join();
+                var messages = JsonParser.parseString(bodies.remove(0)).getAsJsonObject().getAsJsonArray("messages");
+                assertEquals(ChatGPTRequest.replacePlaceholders(template, new HashMap<>(context)),
+                        messages.get(0).getAsJsonObject().get("content").getAsString());
+            }
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

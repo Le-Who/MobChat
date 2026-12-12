@@ -30,6 +30,32 @@ class ConfigurationFileTests {
     }
 
     @Test
+    void nullFieldsDoNotBreakLoginStoryOrSetup() throws Exception {
+        Path world = directory.resolve("world.json");
+        Files.writeString(world, """
+                {"story":null,"url":null,"whitelist":[null,"cow"],"blacklist":null,
+                 "apiKey":" one, , two","model":"first,second"}
+                """);
+        var handler = new ConfigurationHandler(world, directory.resolve("root.json"));
+        var config = handler.loadConfig();
+        assertEquals("", config.getStory());
+        assertEquals("", ConfigurationScreenData.fromConfig(config).url());
+        assertEquals(java.util.List.of("cow"), config.getWhitelist());
+        assertTrue(config.getBlacklist().isEmpty());
+        config.rotateApiKey();
+        config.rotateModel();
+        assertEquals("two", config.getActiveApiKey());
+        assertEquals("second", config.getActiveModel());
+        config.setApiKey("replacement");
+        config.setModel("new");
+        assertEquals("replacement", config.getActiveApiKey());
+        assertEquals("new", config.getActiveModel());
+        assertTrue(handler.saveConfig(config, true));
+        assertFalse(Files.readString(world).contains("two"));
+        assertEquals("new", handler.loadConfig().getActiveModel());
+    }
+
+    @Test
     void keepsStoredConfigurationWhenTheReplacementCannotBeSerialized() throws Exception {
         Path worldConfig = directory.resolve("world.json");
         ConfigurationHandler handler = new ConfigurationHandler(worldConfig, directory.resolve("root.json"));

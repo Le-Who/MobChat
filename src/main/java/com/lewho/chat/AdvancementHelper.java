@@ -3,40 +3,20 @@
 // Assets CC-BY-NC-SA-4.0; CreatureChat™ trademark © lewho LLC - unauthorized use prohibited
 package com.lewho.chat;
 
-import net.minecraft.advancements.Advancement;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.MinecraftServer;
+import com.lewho.utils.ServerEntityFinder;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.List;
-import java.util.Set;
+
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import com.lewho.utils.ServerEntityFinder;
+
+import static com.lewho.chat.AdvancementAward.award;
 
 public class AdvancementHelper {
-    private static final Logger LOGGER = LoggerFactory.getLogger("creaturechat");
-
-    private static void award(ServerPlayer player, ResourceLocation id) {
-        if (player == null) {
-            return;
-        }
-        MinecraftServer server = player.getServer();
-        Advancement adv = server.getAdvancements().getAdvancement(id);
-        if (adv != null) {
-            boolean awarded = player.getAdvancements().award(adv, "triggered");
-            if (!awarded) {
-                LOGGER.info("Unable to award advancement {} to {}", id, player.getScoreboardName());
-            }
-        } else {
-            LOGGER.info("Advancement {} not found for {}", id, player.getScoreboardName());
-        }
-    }
-
     private static PlayerData findPlayerData(EntityChatData chatData, ServerPlayer player) {
         if (chatData == null || chatData.players == null || player == null) {
             return null;
@@ -67,7 +47,6 @@ public class AdvancementHelper {
     }
 
     public static void checkInnerCircle(ServerPlayer player, Mob entity) {
-        String playerKey = player.getStringUUID();
         ChatDataManager manager = ChatDataManager.getServerInstance();
         List<Mob> mobs = player.level().getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(8.0));
         int count = 0;
@@ -75,7 +54,7 @@ public class AdvancementHelper {
             if (m == entity) continue;
             EntityChatData other = manager.entityChatDataMap.get(m.getStringUUID());
             if (other == null) continue;
-            PlayerData pd = other.getPlayerData(playerKey, player.getDisplayName().getString());
+            PlayerData pd = other.findPlayerData(player.getStringUUID(), player.getDisplayName().getString());
             if (pd != null && pd.friendship >= 2) {
                 if (++count >= 5) {
                     award(player, Advancements.INNER_CIRCLE.id);
@@ -192,7 +171,9 @@ public class AdvancementHelper {
         for (Map.Entry<String, EntityChatData> entry : manager.entityChatDataMap.entrySet()) {
             PlayerData pd = findPlayerData(entry.getValue(), player);
             if (pd != null && pd.friendship > 0 && pd.messageCount >= 2) {
-                Mob mob = (Mob) ServerEntityFinder.getEntityByUUID((ServerLevel) player.level(), UUID.fromString(entry.getKey()));
+                UUID id = ChatDataManager.parseUuid(entry.getKey());
+                if (id == null) continue;
+                Mob mob = ServerEntityFinder.getMobByUUID((ServerLevel) player.level(), id);
                 if (mob != null) {
                     types.add(mob.getType().toString());
                     if (types.size() >= 10) {

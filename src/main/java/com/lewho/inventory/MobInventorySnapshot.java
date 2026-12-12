@@ -19,13 +19,11 @@ final class MobInventorySnapshot {
     private final ItemStack mainHand;
     private final ItemStack offHand;
 
-    MobInventorySnapshot(Container inventory, int mainHandSlot, int offHandSlot, ItemStack mainHand, ItemStack offHand) {
+    MobInventorySnapshot(Container inventory, ItemStack mainHand, ItemStack offHand) {
         this.mainHand = mainHand.copy();
         this.offHand = offHand.copy();
         for (int i = 0; i < inventory.getContainerSize(); i++) {
-            if (i != mainHandSlot && i != offHandSlot) {
-                add(inventory.getItem(i));
-            }
+            add(inventory.getItem(i));
         }
         add(this.mainHand);
         add(this.offHand);

@@ -31,6 +31,31 @@ Write behavioral regressions that catch the original defect. Real `ItemStack`/co
 
 The comment lint runs separately in GitHub Actions and uses Python 3.10 or newer. Run `python tools/comment_lint.py check` locally. See [Comment rules](CODING_STANDARDS.md#comments) for the baseline and review procedure.
 
+## Bounded verification
+
+When changing request ownership, compare [ChatSession.java](src/main/java/com/lewho/chat/ChatSession.java) and the predicates in `ChatDataManager.beginRequest` with [ChatSession.tla](tools/verification/ChatSession.tla). Begin admits or replaces a token. Arrive enqueues its completion. Drain checks identity and models release in the callback's finally block. Cancel and Close release ownership. LoseContext, RestoreContext and ReplaceState represent changes in validity.
+
+Use a local TLA+ tools jar (tested with 1.7.4). Set `TLA2TOOLS_JAR` to its absolute path. Run from the checkout root with a JDK on PATH. Keep TLC output in a fresh temporary directory.
+
+```powershell
+$scratch = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("mobchat-tlc-" + [guid]::NewGuid()))
+Copy-Item -Path tools/verification/ChatSession.*,tools/verification/TwoRequests.cfg -Destination $scratch
+Push-Location $scratch
+try {
+    java -cp "$env:TLA2TOOLS_JAR" tlc2.TLC -workers 1 -fp 0 ChatSession.tla
+    if ($LASTEXITCODE) { throw "TLC failed" }
+} finally { Pop-Location }
+```
+
+Require an exhausted search with no deadlocks or violations of SingleOwner, OwnershipAgrees, ClosedReleases and NoStaleEffect. The default bound is four admitted requests on one mob in one session. The model assumes serialized, non-reentrant server steps, nonthrowing guards and cleanup, and at most one arrival per token. It leaves progress and Minecraft's identity checks unverified. Replay any violation with a drained executor in `ChatStateLifecycleTests` or `ChatRequestDispatchTests`. For a smaller state graph use `-config TwoRequests.cfg` before `ChatSession.tla`. [view.mjs](tools/verification/view.mjs) groups states for display.
+
+For changes to `BehaviorPolicy`, compare its output with the independent prefix rules over lists of up to four actions. The default run checks 3,556,864 cases and must report zero mismatches. The home flag is fixed for each list. Gameplay effects require separate integration checks.
+
+```powershell
+.\gradlew.bat classes
+java -Xmx128m --class-path build/classes/java/main tools/verification/PolicyExhaustive.java
+```
+
 ## Version adapters and resources
 
 Before changing Minecraft signatures, mixins, or source overrides, read [CODING_STANDARDS: Mixins and version adapters](CODING_STANDARDS.md#mixins-and-version-adapters).

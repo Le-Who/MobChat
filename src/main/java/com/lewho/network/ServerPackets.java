@@ -20,6 +20,7 @@ import com.lewho.goals.TalkPlayerGoal;
 import com.lewho.inventory.ChatInventory;
 import com.lewho.inventory.InventoryLootTables;
 import com.lewho.inventory.LootTableHelper;
+import com.lewho.inventory.MobInventory;
 import com.lewho.particle.Particles;
 import com.lewho.utils.Compression;
 import com.lewho.utils.Randomizer;
@@ -59,6 +60,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 public class ServerPackets {
     public static final Logger LOGGER = LoggerFactory.getLogger("creaturechat");
@@ -113,11 +115,12 @@ public class ServerPackets {
         Registry.register(BuiltInRegistries.PARTICLE_TYPE, new ResourceLocation("creaturechat", "lead"), LEAD_PARTICLE);
 
         PacketHelper.registerReceiver(PACKET_C2S_GREETING, (server, player, buf) -> {
-            UUID entityId = UUID.fromString(buf.readUtf());
+            UUID entityId = readEntityId(buf);
+            if (entityId == null) return;
             String userLanguage = buf.readUtf(32767);
 
             server.execute(() -> {
-                Mob entity = (Mob)ServerEntityFinder.getEntityByUUID((ServerLevel)player.level(), entityId);
+                Mob entity = ServerEntityFinder.getMobByUUID((ServerLevel)player.level(), entityId);
                 if (entity != null) {
                     EntityChatData chatData = ChatDataManager.getServerInstance().getOrCreateChatData(entity.getStringUUID());
                     if (chatData.characterSheet.isEmpty()) {
@@ -128,44 +131,34 @@ public class ServerPackets {
         });
 
         PacketHelper.registerReceiver(PACKET_C2S_READ_NEXT, (server, player, buf) -> {
-            UUID entityId = UUID.fromString(buf.readUtf());
+            UUID entityId = readEntityId(buf);
+            if (entityId == null) return;
             int lineNumber = buf.readInt();
 
-            server.execute(() -> {
-                Mob entity = (Mob)ServerEntityFinder.getEntityByUUID((ServerLevel)player.level(), entityId);
-                if (entity != null) {
-                    TalkPlayerGoal talkGoal = new TalkPlayerGoal(player, entity, 3.5F);
-                    EntityBehaviorManager.addGoal(entity, talkGoal, GoalPriority.TALK_PLAYER);
-
-                    EntityChatData chatData = ChatDataManager.getServerInstance().getOrCreateChatData(entity.getStringUUID());
-                    LOGGER.debug("Update read lines to " + lineNumber + " for: " + entity.getType().toString());
-                    chatData.setLineNumber(lineNumber);
-                }
-            });
+            server.execute(() -> updateBubble(player, entityId, data -> data.setLineNumber(lineNumber)));
         });
 
         PacketHelper.registerReceiver(PACKET_C2S_SET_STATUS, (server, player, buf) -> {
-            UUID entityId = UUID.fromString(buf.readUtf());
-            String status_name = buf.readUtf(32767);
-
-            server.execute(() -> {
-                Mob entity = (Mob)ServerEntityFinder.getEntityByUUID((ServerLevel)player.level(), entityId);
-                if (entity != null) {
-                    TalkPlayerGoal talkGoal = new TalkPlayerGoal(player, entity, 3.5F);
-                    EntityBehaviorManager.addGoal(entity, talkGoal, GoalPriority.TALK_PLAYER);
-
-                    EntityChatData chatData = ChatDataManager.getServerInstance().getOrCreateChatData(entity.getStringUUID());
-                    LOGGER.debug("Hiding chat bubble for: " + entity.getType().toString());
-                    chatData.setStatus(ChatDataManager.ChatStatus.valueOf(status_name));
-                }
-            });
+            UUID entityId = readEntityId(buf);
+            if (entityId == null) return;
+            String requested = buf.readUtf();
+            ChatDataManager.ChatStatus status = switch (requested) {
+                case "HIDDEN" -> ChatDataManager.ChatStatus.HIDDEN;
+                case "DISPLAY" -> ChatDataManager.ChatStatus.DISPLAY;
+                default -> null;
+            };
+            if (status != null) {
+                server.execute(() -> updateBubble(player, entityId, data -> data.setStatus(status)));
+            }
         });
 
         PacketHelper.registerReceiver(PACKET_C2S_OPEN_CHAT, (server, player, buf) -> {
-            UUID entityId = UUID.fromString(buf.readUtf());
+            UUID entityId = readEntityId(buf);
+            if (entityId == null) return;
 
             server.execute(() -> {
-                Mob entity = (Mob)ServerEntityFinder.getEntityByUUID((ServerLevel)player.level(), entityId);
+                if (server != serverInstance || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
+                Mob entity = ServerEntityFinder.getMobByUUID((ServerLevel)player.level(), entityId);
                 if (entity != null) {
                     TalkPlayerGoal talkGoal = new TalkPlayerGoal(player, entity, 7F);
                     EntityBehaviorManager.addGoal(entity, talkGoal, GoalPriority.TALK_PLAYER);
@@ -175,20 +168,19 @@ public class ServerPackets {
             });
         });
 
-        PacketHelper.registerReceiver(PACKET_C2S_CLOSE_CHAT, (server, player, buf) -> {
-
-            server.execute(() -> {
-                BroadcastPlayerStatus(player, false);
-            });
-        });
+        PacketHelper.registerReceiver(PACKET_C2S_CLOSE_CHAT, (server, player, buf) ->
+                server.execute(() -> {
+                    if (server == serverInstance) BroadcastPlayerStatus(player, false);
+                }));
 
         PacketHelper.registerReceiver(PACKET_C2S_SEND_CHAT, (server, player, buf) -> {
-            UUID entityId = UUID.fromString(buf.readUtf());
+            UUID entityId = readEntityId(buf);
+            if (entityId == null) return;
             String message = buf.readUtf(32767);
             String userLanguage = buf.readUtf(32767);
 
             server.execute(() -> {
-                Mob entity = (Mob)ServerEntityFinder.getEntityByUUID((ServerLevel)player.level(), entityId);
+                Mob entity = ServerEntityFinder.getMobByUUID((ServerLevel)player.level(), entityId);
                 if (entity != null) {
                     EntityChatData chatData = ChatDataManager.getServerInstance().getOrCreateChatData(entity.getStringUUID());
                     if (chatData.characterSheet.isEmpty()) {
@@ -201,7 +193,8 @@ public class ServerPackets {
         });
 
         PacketHelper.registerReceiver(PACKET_C2S_REQUEST_HISTORY, (server, player, buf) -> {
-            UUID entityId = UUID.fromString(buf.readUtf());
+            UUID entityId = readEntityId(buf);
+            if (entityId == null) return;
             server.execute(() -> sendChatHistory(player, entityId));
         });
 
@@ -233,6 +226,10 @@ public class ServerPackets {
             );
 
             server.execute(() -> testConfigFromScreen(server, player, data));
+        });
+
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            if (server == serverInstance) BroadcastPlayerStatus(handler.player, false);
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
@@ -352,6 +349,27 @@ public class ServerPackets {
 
     private static java.nio.file.Path playerPreferencesPath(MinecraftServer server) {
         return server.getWorldPath(LevelResource.ROOT).resolve("creaturechat_player_prefs.json");
+    }
+
+    private static UUID readEntityId(FriendlyByteBuf buffer) {
+        try {
+            return UUID.fromString(buffer.readUtf());
+        } catch (IllegalArgumentException invalidId) {
+            return null;
+        }
+    }
+
+    private static void updateBubble(ServerPlayer player, UUID id, Consumer<EntityChatData> change) {
+        Mob entity = ServerEntityFinder.getMobByUUID((ServerLevel) player.level(), id);
+        if (entity == null) return;
+        EntityChatData data = ChatDataManager.getServerInstance().entityChatDataMap.get(entity.getStringUUID());
+        if (data == null) return;
+        var status = data.status;
+        int line = data.currentLineNumber;
+        change.accept(data);
+        if (data.status != status || data.currentLineNumber != line) {
+            EntityBehaviorManager.addGoal(entity, new TalkPlayerGoal(player, entity, 3.5F), GoalPriority.TALK_PLAYER);
+        }
     }
 
     public static boolean getShowOtherNpcReplies(ServerPlayer player) {
@@ -548,23 +566,11 @@ public class ServerPackets {
                 int chestSlots = chested.getInventoryColumns() * 3;
 
                 for (int i = 0; i < chestSlots && i < inv.getContainerSize(); i++) {
-                    ItemStack stack = chested.getSlot(chestStart + i).get();
-                    if (!stack.isEmpty()) {
-                        inv.setItem(i, stack.copy());
-                        chested.getSlot(chestStart + i).set(ItemStack.EMPTY);
-                    }
+                    MobInventory.importChestSlot(inv, i, chested.getSlot(chestStart + i));
                 }
             }
 
-            boolean empty = true;
-            for (int i = 0; i < inv.getContainerSize(); i++) {
-                if (!inv.getItem(i).isEmpty()) {
-                    empty = false;
-                    break;
-                }
-            }
-
-            if (empty && entity.level() instanceof ServerLevel level) {
+            if (inv.isEmpty() && entity.level() instanceof ServerLevel level) {
                 Holder<Biome> biome = level.getBiome(entity.blockPosition());
                 ResourceLocation tableId = InventoryLootTables.forBiome(biome);
                 LootTable table = LootTableHelper.get(level, tableId);
@@ -806,9 +812,9 @@ public class ServerPackets {
                 chatData.currentMessage.length() > 24 ? chatData.currentMessage.substring(0, 24) + "..." : chatData.currentMessage,
                 chatData.currentLineNumber, chatData.sender);
 
+        UUID entityId = UUID.fromString(chatData.entityId);
         for (ServerLevel world : serverInstance.getAllLevels()) {
-            UUID entityId = UUID.fromString(chatData.entityId);
-            Mob entity = (Mob)ServerEntityFinder.getEntityByUUID(world, entityId);
+            Mob entity = ServerEntityFinder.getMobByUUID(world, entityId);
             if (entity != null) {
                 String characterName = chatData.getCharacterProp("name");
                 if (!characterName.isEmpty() && !characterName.equals("N/A") && entity.getCustomName() == null) {
@@ -818,20 +824,14 @@ public class ServerPackets {
                     entity.setPersistenceRequired();
                 }
 
-                if (chatData.sender == ChatDataManager.ChatSender.USER && chatData.auto_generated > 0) {
-                    chatData.status = ChatDataManager.ChatStatus.PENDING;
-                }
-
                 for (ServerPlayer player : serverInstance.getPlayerList().getPlayers()) {
-                    if (!playerPreferences.canReceiveEntityUpdate(player.getUUID(), chatData.currentPlayerId, chatData.sender)) {
-                        continue;
-                    }
+                    var bubble = playerPreferences.bubbleFor(player.getUUID(), chatData);
                     FriendlyByteBuf buffer = BufferHelper.create();
                     buffer.writeUtf(chatData.entityId);
-                    buffer.writeUtf(chatData.currentMessage);
-                    buffer.writeInt(chatData.currentLineNumber);
-                    buffer.writeUtf(chatData.status.toString());
-                    buffer.writeUtf(chatData.sender.toString());
+                    buffer.writeUtf(bubble.message());
+                    buffer.writeInt(bubble.line());
+                    buffer.writeUtf(bubble.status().name());
+                    buffer.writeUtf(bubble.sender().name());
                     writeViewerRelationship(buffer, chatData, player.getStringUUID(), player.getDisplayName().getString());
 
                     PacketHelper.send(player, PACKET_S2C_ENTITY_MESSAGE, buffer);
@@ -882,6 +882,8 @@ public class ServerPackets {
             LOGGER.warn("Skipping player status broadcast because the server instance is not available.");
             return;
         }
+        ServerPlayer current = serverInstance.getPlayerList().getPlayer(player.getUUID());
+        if (current != player && (isChatOpen || current != null)) return;
         FriendlyByteBuf buffer = BufferHelper.create();
 
         buffer.writeUtf(player.getStringUUID());

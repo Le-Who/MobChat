@@ -14,10 +14,7 @@ public final class BehaviorPolicy {
 
     public static List<Behavior> filterAllowed(List<Behavior> behaviors, PlayerData playerData, boolean ambientContext, boolean hasHome) {
         List<Behavior> allowed = new ArrayList<>();
-        if (behaviors == null || behaviors.isEmpty()) {
-            return allowed;
-        }
-        if (ambientContext) {
+        if (ambientContext || behaviors == null) {
             return allowed;
         }
 
@@ -37,6 +34,9 @@ public final class BehaviorPolicy {
                 continue;
             }
 
+            if ("PROTECT".equals(name)) {
+                effectiveFriendship = Math.max(1, effectiveFriendship);
+            }
             if ("ATTACK".equals(name) && effectiveFriendship > 0) {
                 continue;
             }
@@ -50,7 +50,7 @@ public final class BehaviorPolicy {
         return allowed;
     }
 
-    private static int clampFriendship(int value) {
+    static int clampFriendship(int value) {
         return Math.max(-3, Math.min(3, value));
     }
 }

@@ -5,6 +5,7 @@ package com.lewho.message;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
+import com.lewho.json.JsonFragments;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,7 +35,12 @@ public class MessageParser {
             "GUARD_HOME"
     );
 
+    private static final Pattern LEGACY_ACTION = Pattern.compile(
+            "[<*](" + String.join("|", ALLOWED_BEHAVIORS) + ")[:\\s]*+([+-]?\\d++)?[>*]",
+            Pattern.CASE_INSENSITIVE);
+
     public static ParsedMessage parseMessage(String input) {
+        if (input == null) return new ParsedMessage("", "", List.of());
         LOGGER.debug("Parsing message: {}", input);
         ParsedMessage structured = parseStructuredMessage(input);
         if (structured != null) {
@@ -43,35 +49,29 @@ public class MessageParser {
 
         StringBuilder cleanedMessage = new StringBuilder();
         List<Behavior> behaviors = new ArrayList<>();
-        Pattern pattern = Pattern.compile("[<*](FOLLOW|LEAD|FLEE|ATTACK|PROTECT|FRIENDSHIP|UNFOLLOW|UNLEAD|UNPROTECT|UNFLEE|WAIT|RETURN_HOME|GUARD_HOME)[:\\s]*(\\s*[+-]?\\d+)?[>*]", Pattern.CASE_INSENSITIVE);
-        Matcher matcher = pattern.matcher(input);
+        Matcher matcher = LEGACY_ACTION.matcher(input);
 
         while (matcher.find()) {
-            String behaviorName = matcher.group(1);
-            Integer argument = null;
-            if (matcher.group(2) != null) {
-                argument = Integer.valueOf(matcher.group(2));
-            }
-            behaviors.add(new Behavior(behaviorName, argument));
-            LOGGER.debug("Found behavior: {} with argument: {}", behaviorName, argument);
-
             matcher.appendReplacement(cleanedMessage, "");
+            String behaviorName = matcher.group(1).toUpperCase(Locale.ROOT);
+            String value = matcher.group(2);
+            try {
+                Integer argument = value == null ? null : Integer.valueOf(value);
+                behaviors.add(new Behavior(behaviorName, argument));
+                LOGGER.debug("Found behavior: {} with argument: {}", behaviorName, argument);
+            } catch (NumberFormatException overflow) {
+                LOGGER.debug("Ignoring out-of-range argument for {}", behaviorName);
+            }
         }
         matcher.appendTail(cleanedMessage);
 
-        String displayMessage = cleanedMessage.toString().trim();
-
-        displayMessage = displayMessage.replaceAll("<>", "").replaceAll("\\*\\*", "").trim();
+        String displayMessage = cleanedMessage.toString().trim().replace("<>", "").replace("**", "").trim();
         LOGGER.debug("Cleaned message: {}", displayMessage);
 
         return new ParsedMessage(displayMessage, input.trim(), behaviors);
     }
 
     private static ParsedMessage parseStructuredMessage(String input) {
-        if (input == null) {
-            return null;
-        }
-
         String trimmedInput = input.trim();
         if (trimmedInput.startsWith("{")) {
             ParsedMessage parsed = parseStructuredJson(trimmedInput, trimmedInput);
@@ -89,7 +89,7 @@ public class MessageParser {
             return new ParsedMessage("", "", new ArrayList<>());
         }
 
-        ParsedMessage embedded = parseFirstStructuredJsonObject(trimmedInput);
+        ParsedMessage embedded = JsonFragments.firstObject(trimmedInput, json -> parseStructuredJson(json, trimmedInput));
         if (embedded != null) {
             return embedded;
         }
@@ -183,84 +183,12 @@ public class MessageParser {
     }
 
     private static ParsedMessage parsePartialStructuredMessage(String input) {
-        String message = extractJsonStringField(input, "message");
+        String message = JsonFragments.stringField(input, "message");
         if (message == null || message.trim().isEmpty()) {
             return null;
         }
-        String mood = extractJsonStringField(input, "mood");
+        String mood = JsonFragments.stringField(input, "mood");
         return new ParsedMessage(message.trim(), input.trim(), new ArrayList<>(), mood, new ArrayList<>());
-    }
-
-    private static String extractJsonStringField(String input, String fieldName) {
-        if (input == null || fieldName == null || fieldName.isEmpty()) {
-            return null;
-        }
-
-        Pattern pattern = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"", Pattern.DOTALL);
-        Matcher matcher = pattern.matcher(input);
-        if (!matcher.find()) {
-            return null;
-        }
-
-        try {
-            return GSON.fromJson("\"" + matcher.group(1) + "\"", String.class);
-        } catch (JsonSyntaxException e) {
-            LOGGER.debug("Failed to decode partial structured field: {}", fieldName, e);
-            return null;
-        }
-    }
-
-    private static ParsedMessage parseFirstStructuredJsonObject(String input) {
-        int start = -1;
-        int depth = 0;
-        boolean inString = false;
-        boolean escaped = false;
-
-        for (int i = 0; i < input.length(); i++) {
-            char current = input.charAt(i);
-
-            if (start == -1) {
-                if (current == '{') {
-                    start = i;
-                    depth = 1;
-                }
-                continue;
-            }
-
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-
-            if (inString && current == '\\') {
-                escaped = true;
-                continue;
-            }
-
-            if (current == '"') {
-                inString = !inString;
-                continue;
-            }
-
-            if (inString) {
-                continue;
-            }
-
-            if (current == '{') {
-                depth++;
-            } else if (current == '}') {
-                depth--;
-                if (depth == 0) {
-                    ParsedMessage parsed = parseStructuredJson(input.substring(start, i + 1), input);
-                    if (parsed != null) {
-                        return parsed;
-                    }
-                    start = -1;
-                }
-            }
-        }
-
-        return null;
     }
 
     private static class StructuredResponse {

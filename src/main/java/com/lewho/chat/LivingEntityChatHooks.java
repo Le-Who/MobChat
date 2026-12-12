@@ -19,12 +19,13 @@ public final class LivingEntityChatHooks {
         if (!(entity.level() instanceof ServerLevel) || !(target instanceof ServerPlayer player)) {
             return false;
         }
-        EntityChatData data = ChatDataManager.getServerInstance().getOrCreateChatData(entity.getStringUUID());
-        return isFriendlyTo(data, player.getStringUUID(), player.getDisplayName().getString());
+        EntityChatData data = ChatDataManager.getServerInstance().entityChatDataMap.get(entity.getStringUUID());
+        return data != null && isFriendlyTo(data, player.getStringUUID(), player.getDisplayName().getString());
     }
 
     public static boolean isFriendlyTo(EntityChatData data, String playerId, String playerName) {
-        return data.getPlayerData(playerId, playerName).friendship > 0;
+        PlayerData relationship = data == null ? null : data.findPlayerData(playerId, playerName);
+        return relationship != null && relationship.friendship > 0;
     }
 
     public static boolean recordDamageReaction(EntityChatData data, String playerId, String playerName,

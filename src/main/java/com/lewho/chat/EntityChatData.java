@@ -20,8 +20,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -85,6 +83,8 @@ public class EntityChatData {
     public int currentLineNumber;
     public ChatDataManager.ChatStatus status;
     public String characterSheet;
+    private transient String indexedSheet;
+    private transient Map<String, String> characterProperties;
     public ChatDataManager.ChatSender sender;
     public int auto_generated;
     public String currentPlayerId;
@@ -102,6 +102,9 @@ public class EntityChatData {
     public Long death;
     public transient AutoMessageBucket autoBucket;
     public transient AutoMessageBucket ambientBucket;
+    private transient String wrappedMessage;
+    private transient int wrappedWidth;
+    private transient List<String> wrappedLines;
 
     @SerializedName("playerId")
     @Expose(serialize = false)
@@ -133,7 +136,7 @@ public class EntityChatData {
         this.homeY = 0;
         this.homeZ = 0;
         this.guardingHome = false;
-        this.born = System.currentTimeMillis();;
+        this.born = System.currentTimeMillis();
         this.autoBucket = null;
         this.ambientBucket = null;
 
@@ -142,48 +145,44 @@ public class EntityChatData {
     }
 
     public void postDeserializeInitialization() {
+        if (status == null) status = ChatDataManager.ChatStatus.HIDDEN;
+        if (sender == null) sender = status == ChatDataManager.ChatStatus.DISPLAY
+                ? ChatDataManager.ChatSender.ASSISTANT : ChatDataManager.ChatSender.USER;
         recoverPendingResponse();
-        if (this.previousMessages == null) {
-            this.previousMessages = new ArrayList<>();
+        if (previousMessages == null) previousMessages = new ArrayList<>();
+        previousMessages.removeIf(message -> message == null || message.message == null);
+        for (ChatMessage message : previousMessages) {
+            if (message.sender == null) message.sender = ChatDataManager.ChatSender.ASSISTANT;
         }
-        if (this.currentMessage == null) {
-            this.currentMessage = "";
-        }
-        if (this.characterSheet == null) {
-            this.characterSheet = "";
-        }
-        if (this.players == null) {
-            this.players = new HashMap<>();
-        }
-        if (this.memories == null) {
-            this.memories = new ArrayList<>();
-        }
-        if (this.memoryEntries == null) {
-            this.memoryEntries = new ArrayList<>();
-        }
-        if (this.memoryEntries.isEmpty() && !this.memories.isEmpty()) {
-            for (String memory : this.memories) {
-                addMemoryEntry(memory);
+        if (currentMessage == null) currentMessage = "";
+        currentLineNumber = pageStart(currentLineNumber);
+        if (characterSheet == null) characterSheet = "";
+        if (players == null) players = new HashMap<>();
+        players.values().removeIf(Objects::isNull);
+
+        List<MemoryEntry> saved = memoryEntries;
+        memoryEntries = new ArrayList<>();
+        if (saved != null) {
+            for (MemoryEntry entry : saved) {
+                if (entry != null) addMemoryEntry(entry.text, entry);
             }
-            syncLegacyMemories();
-        } else {
-            syncLegacyMemories();
         }
-        if (this.mood == null) {
-            this.mood = "";
+        if (memoryEntries.isEmpty() && memories != null) {
+            for (String memory : memories) addMemoryEntry(memory, null);
         }
-        if (this.homeDimension == null) {
-            this.homeDimension = "";
-        }
-        if (this.currentPlayerId == null) {
-            this.currentPlayerId = "";
-        }
-        if (this.currentPlayerName == null) {
-            this.currentPlayerName = "";
-        }
-        if (this.legacyPlayerId != null && !this.legacyPlayerId.isEmpty()) {
-            this.migrateData();
-        }
+        syncLegacyMemories();
+        mood = Objects.requireNonNullElse(mood, "");
+        homeDimension = Objects.requireNonNullElse(homeDimension, "");
+        currentPlayerId = Objects.requireNonNullElse(currentPlayerId, "");
+        currentPlayerName = Objects.requireNonNullElse(currentPlayerName, "");
+        if (legacyPlayerId != null && !legacyPlayerId.isEmpty()) migrateData();
+        players.values().forEach(player -> player.friendship = BehaviorPolicy.clampFriendship(player.friendship));
+    }
+
+    boolean isDisposable() {
+        return status == ChatDataManager.ChatStatus.NONE && characterSheet.isEmpty()
+                && previousMessages.isEmpty() && memoryEntries.isEmpty() && !hasHome()
+                && (death != null || players.values().stream().noneMatch(p -> p.socialEventCount != 0 || p.friendship != 0));
     }
 
     public void recoverPendingResponse() {
@@ -246,74 +245,47 @@ public class EntityChatData {
         if (!parsedMood.isEmpty()) {
             this.mood = truncateString(parsedMood, MAX_MEMORY_CHARS);
         }
-        if (this.memories == null) {
-            this.memories = new ArrayList<>();
-        }
         for (String memory : parsedMessage.getMemoryUpdates()) {
-            if (memory == null || memory.trim().isEmpty()) {
-                continue;
-            }
-            String cleanedMemory = truncateString(memory.trim().replace("\n", " "), MAX_MEMORY_CHARS);
-            addMemoryEntry(cleanedMemory);
+            addMemoryEntry(memory, null);
         }
         syncLegacyMemories();
     }
 
-    private void addMemoryEntry(String memory) {
-        if (memory == null || memory.trim().isEmpty()) {
-            return;
-        }
-        if (this.memoryEntries == null) {
-            this.memoryEntries = new ArrayList<>();
-        }
-        MemoryEntry newEntry = new MemoryEntry(truncateString(memory.trim().replace("\n", " "), MAX_MEMORY_CHARS));
-        this.memoryEntries.removeIf(entry -> entry != null && entry.normalizedKey().equals(newEntry.normalizedKey()));
-        this.memoryEntries.add(newEntry);
-        while (this.memoryEntries.size() > MAX_MEMORY_ENTRIES) {
-            this.memoryEntries.remove(0);
-        }
+    private void addMemoryEntry(String text, MemoryEntry saved) {
+        if (text == null || text.isBlank()) return;
+        String cleaned = truncateString(text.trim().replace('\n', ' '), MAX_MEMORY_CHARS);
+        MemoryEntry entry = saved == null ? new MemoryEntry(cleaned)
+                : new MemoryEntry(saved.type == null ? MemoryType.infer(cleaned) : saved.type,
+                        cleaned, saved.createdAt, saved.updatedAt, saved.salience);
+        String key = entry.normalizedKey();
+        memoryEntries.removeIf(old -> old.normalizedKey().equals(key));
+        memoryEntries.add(entry);
+        if (memoryEntries.size() > MAX_MEMORY_ENTRIES) memoryEntries.remove(0);
     }
 
     private void syncLegacyMemories() {
-        if (this.memories == null) {
-            this.memories = new ArrayList<>();
-        }
-        this.memories.clear();
-        if (this.memoryEntries == null) {
-            return;
-        }
-        for (MemoryEntry entry : this.memoryEntries) {
-            if (entry != null && entry.text != null && !entry.text.isEmpty()) {
-                this.memories.add(entry.text);
-            }
-        }
+        if (memories == null) memories = new ArrayList<>();
+        memories.clear();
+        for (MemoryEntry entry : memoryEntries) memories.add(entry.text);
     }
 
     public void rememberRumor(String rumor) {
         if (rumor == null || rumor.trim().isEmpty()) {
             return;
         }
-        addMemoryEntry("Rumor: " + truncateString(rumor.trim().replace("\n", " "), MAX_MEMORY_CHARS));
+        addMemoryEntry("Rumor: " + rumor.trim(), null);
         syncLegacyMemories();
     }
 
     private void migrateData() {
         PlayerData blankPlayerData = this.players.computeIfAbsent("", k -> new PlayerData());
 
-        if (this.previousMessages != null) {
-            for (ChatMessage message : this.previousMessages) {
-                if (message.timestamp == null) {
-                    message.timestamp = System.currentTimeMillis();
-                }
-                if (message.name == null || message.name.isEmpty()) {
-                    message.name = "";
-                }
-            }
+        for (ChatMessage message : previousMessages) {
+            if (message.timestamp == null) message.timestamp = System.currentTimeMillis();
+            if (message.name == null) message.name = "";
         }
-        blankPlayerData.friendship = this.legacyFriendship;
-        if (this.born == null) {
-            this.born = System.currentTimeMillis();;
-        }
+        if (legacyFriendship != null) blankPlayerData.friendship = legacyFriendship;
+        if (born == null) born = System.currentTimeMillis();
 
         this.legacyPlayerId = null;
         this.legacyFriendship = null;
@@ -344,43 +316,29 @@ public class EntityChatData {
             this.players = new HashMap<>();
         }
 
-        String normalizedKey = playerKey == null ? "" : playerKey;
-        String normalizedLegacyName = legacyPlayerName == null ? "" : legacyPlayerName;
-
-        if (!normalizedKey.isEmpty() && this.players.containsKey(normalizedKey)) {
-            return this.players.get(normalizedKey);
+        String name = Objects.requireNonNullElse(legacyPlayerName, "");
+        String key = playerKey == null || playerKey.isEmpty() ? name : playerKey;
+        PlayerData data = players.get(key);
+        if (data != null) return data;
+        if (!name.isEmpty()) data = players.remove(name);
+        if (data == null) {
+            PlayerData legacy = players.get("");
+            data = legacy == null ? new PlayerData() : legacy.copy();
         }
+        players.put(key, data);
+        return data;
+    }
 
-        if (!normalizedKey.isEmpty() && !normalizedLegacyName.isEmpty() && this.players.containsKey(normalizedLegacyName)) {
-            PlayerData migrated = this.players.remove(normalizedLegacyName);
-            this.players.put(normalizedKey, migrated);
-            return migrated;
-        }
-
-        if (this.players.containsKey("")) {
-            return this.players.get("");
-        }
-
-        String key = !normalizedKey.isEmpty() ? normalizedKey : normalizedLegacyName;
-        PlayerData newPlayerData = new PlayerData();
-        this.players.put(key, newPlayerData);
-        return newPlayerData;
+    PlayerData findPlayerData(String playerId, String playerName) {
+        if (players == null) return null;
+        PlayerData data = players.get(playerId);
+        if (data == null && playerName != null && !playerName.isEmpty()) data = players.get(playerName);
+        return data == null ? players.get("") : data;
     }
 
     public PlayerData getPlayerDataForDisplay(String playerId, String playerName) {
-        if (players != null) {
-            PlayerData data = players.get(playerId);
-            if (data == null && playerName != null && !playerName.isEmpty()) {
-                data = players.get(playerName);
-            }
-            if (data == null) {
-                data = players.get("");
-            }
-            if (data != null) {
-                return data;
-            }
-        }
-        return new PlayerData();
+        PlayerData data = findPlayerData(playerId, playerName);
+        return data == null ? new PlayerData() : data;
     }
 
     public EntityChatDataLight toLightVersion(String playerId) {
@@ -392,14 +350,20 @@ public class EntityChatData {
     }
 
     public String getCharacterProp(String propertyName) {
-        Pattern pattern = Pattern.compile("-?\\s*" + Pattern.quote(propertyName) + ":\\s*(.+)", Pattern.CASE_INSENSITIVE);
-        Matcher matcher = pattern.matcher(characterSheet);
-
-        if (matcher.find()) {
-            return matcher.group(1).trim().replace("\"", "");
+        if (characterSheet == null || characterSheet.isEmpty()) return "N/A";
+        if (indexedSheet != characterSheet) {
+            characterProperties = new HashMap<>();
+            characterSheet.lines().forEach(line -> {
+                int colon = line.indexOf(':');
+                if (colon < 1) return;
+                String label = line.substring(0, colon).strip();
+                if (label.startsWith("-")) label = label.substring(1).stripLeading();
+                String value = line.substring(colon + 1).trim().replace("\"", "");
+                if (!label.isEmpty() && !value.isBlank()) characterProperties.putIfAbsent(label.toLowerCase(Locale.ROOT), value);
+            });
+            indexedSheet = characterSheet;
         }
-
-        return "N/A";
+        return characterProperties.getOrDefault(propertyName.toLowerCase(Locale.ROOT), "N/A");
     }
 
     public String getShortGreetingOrFallback(String fallback) {
@@ -511,7 +475,7 @@ public class EntityChatData {
         };
         contextData.put("world_moon_phase", moonPhaseDescription);
 
-        Mob entity = (Mob) ServerEntityFinder.getEntityByUUID((ServerLevel)player.level(), UUID.fromString(entityId));
+        Mob entity = ServerEntityFinder.getMobByUUID((ServerLevel)player.level(), UUID.fromString(entityId));
         if (entity.getCustomName() == null) {
             contextData.put("entity_name", "");
         } else {
@@ -520,22 +484,18 @@ public class EntityChatData {
         contextData.put("entity_type", entity.getType().getDescription().getString());
         CustomRoleHandler customRoleHandler = new CustomRoleHandler(ServerPackets.serverInstance);
         Map<String, String> customRoles = customRoleHandler.loadRoles();
-        String customRole = customRoles.getOrDefault(contextData.get("entity_type"), "");
-        if (!customRole.isEmpty()) {
-            contextData.put("custom_role", "Role Description: " + customRole);
-        } else {
-            contextData.put("custom_role", "");
-        }
+        String customRole = customRoles.get(contextData.get("entity_type"));
+        contextData.put("custom_role", customRole == null || customRole.isEmpty() ? "" : "Role Description: " + customRole);
         contextData.put("entity_health", Math.round(entity.getHealth()) + "/" + Math.round(entity.getMaxHealth()));
-        contextData.put("entity_personality", getCharacterProp("Personality"));
-        contextData.put("entity_speaking_style", getCharacterProp("Speaking Style / Tone"));
-        contextData.put("entity_likes", getCharacterProp("Likes"));
-        contextData.put("entity_dislikes", getCharacterProp("Dislikes"));
-        contextData.put("entity_age", getCharacterProp("Age"));
-        contextData.put("entity_alignment", getCharacterProp("Alignment"));
-        contextData.put("entity_class", getCharacterProp("Class"));
-        contextData.put("entity_skills", getCharacterProp("Skills"));
-        contextData.put("entity_background", getCharacterProp("Background"));
+        contextData.put("entity_personality", getCharacterProp("personality"));
+        contextData.put("entity_speaking_style", getCharacterProp("speaking style / tone"));
+        contextData.put("entity_likes", getCharacterProp("likes"));
+        contextData.put("entity_dislikes", getCharacterProp("dislikes"));
+        contextData.put("entity_age", getCharacterProp("age"));
+        contextData.put("entity_alignment", getCharacterProp("alignment"));
+        contextData.put("entity_class", getCharacterProp("class"));
+        contextData.put("entity_skills", getCharacterProp("skills"));
+        contextData.put("entity_background", getCharacterProp("background"));
         contextData.put("entity_mood", this.mood == null || this.mood.isEmpty() ? "neutral" : this.mood);
         if (this.memoryEntries == null || this.memoryEntries.isEmpty()) {
             contextData.put("entity_memories", "none");
@@ -605,46 +565,7 @@ public class EntityChatData {
                 }
 
             } catch (Exception e) {
-                LOGGER.error("Error processing LLM response", e);
-
-                Randomizer.ErrorType type = Randomizer.ErrorType.GENERAL;
-                int code = requestResult == null ? -1 : requestResult.errorCode();
-                if (code == -1) {
-                    type = Randomizer.ErrorType.CONNECTION;
-                } else if (code == 401 || (config.getApiKey() == null || config.getApiKey().isEmpty())) {
-                    type = Randomizer.ErrorType.CODE401;
-                } else if (code == 403) {
-                    type = Randomizer.ErrorType.CODE403;
-                } else if (code == 429) {
-                    type = Randomizer.ErrorType.CODE429;
-                } else if (code == 500) {
-                    type = Randomizer.ErrorType.CODE500;
-                } else if (code == 503) {
-                    type = Randomizer.ErrorType.CODE503;
-                }
-                Component helpTarget = Component.literal(Randomizer.HELP_TARGET)
-                        .withStyle(ChatFormatting.BLUE);
-
-                TR randomError = Randomizer.getRandomError(type);
-                MutableComponent randomComp = randomError.comp(helpTarget);
-                this.addMessage(randomComp.getString(), ChatDataManager.ChatSender.ASSISTANT, player, systemPrompt, false);
-
-                MutableComponent errorComp = ERROR_PREFIX.comp();
-                if (e.getMessage() != null && !e.getMessage().isEmpty()) {
-                    errorComp.append(Component.literal(truncateString(e.getMessage(), 50)));
-                }
-                player.displayClientMessage(errorComp.withStyle(ChatFormatting.RED), false);
-
-                if (!previousMessages.isEmpty()) {
-                    previousMessages.remove(previousMessages.size() - 1);
-                }
-
-                TR solution = getSolutionMessage(code);
-                if (solution != null) {
-                    player.displayClientMessage(solution.comp().withStyle(ChatFormatting.BLUE), false);
-                }
-
-                player.displayClientMessage(INFO_HELP_LINK.comp(helpTarget), false);
+                showRequestError(player, config, systemPrompt, requestResult, e);
             }
         });
     }
@@ -693,7 +614,7 @@ public class EntityChatData {
                 if (output_message != null) {
                     ParsedMessage result = MessageParser.parseMessage(output_message.replace("\n", " "));
                     this.applyStructuredMetadata(result);
-                    Mob entity = (Mob) ServerEntityFinder.getEntityByUUID((ServerLevel)player.level(), UUID.fromString(entityId));
+                    Mob entity = ServerEntityFinder.getMobByUUID((ServerLevel)player.level(), UUID.fromString(entityId));
 
                     if (entity != null) {
                         float entitySpeed = SpeedControls.getMaxSpeed(entity);
@@ -869,7 +790,7 @@ public class EntityChatData {
                                 if (behavior.getArgument() == null) {
                                     continue;
                                 }
-                                int new_friendship = Math.max(-3, Math.min(3, behavior.getArgument()));
+                                int new_friendship = BehaviorPolicy.clampFriendship(behavior.getArgument());
                                 int old_friendship = playerData.friendship;
 
                                 if (new_friendship > playerData.friendship) {
@@ -1013,52 +934,64 @@ public class EntityChatData {
                 }
 
             } catch (Exception e) {
-                LOGGER.error("Error processing LLM response", e);
-
-                Randomizer.ErrorType type = Randomizer.ErrorType.GENERAL;
-                int code = requestResult == null ? -1 : requestResult.errorCode();
-                if (code == -1) {
-                    type = Randomizer.ErrorType.CONNECTION;
-                } else if (code == 401 || (config.getApiKey() == null || config.getApiKey().isEmpty())) {
-                    type = Randomizer.ErrorType.CODE401;
-                } else if (code == 403) {
-                    type = Randomizer.ErrorType.CODE403;
-                } else if (code == 429) {
-                    type = Randomizer.ErrorType.CODE429;
-                } else if (code == 500) {
-                    type = Randomizer.ErrorType.CODE500;
-                } else if (code == 503) {
-                    type = Randomizer.ErrorType.CODE503;
-                }
-                Component helpTarget = Component.literal(Randomizer.HELP_TARGET)
-                        .withStyle(ChatFormatting.BLUE);
-
-                TR randomError = Randomizer.getRandomError(type);
-                MutableComponent randomComp = randomError.comp(helpTarget);
-                this.addMessage(randomComp.getString(), ChatDataManager.ChatSender.ASSISTANT, player, systemPrompt, false);
-
-                MutableComponent errorComp = ERROR_PREFIX.comp();
-                if (e.getMessage() != null && !e.getMessage().isEmpty()) {
-                    errorComp.append(Component.literal(truncateString(e.getMessage(), 50)));
-                }
-                player.displayClientMessage(errorComp.withStyle(ChatFormatting.RED), false);
-
-                if (!previousMessages.isEmpty()) {
-                    previousMessages.remove(previousMessages.size() - 1);
-                }
-
-                TR solution = getSolutionMessage(code);
-                if (solution != null) {
-                    player.displayClientMessage(solution.comp().withStyle(ChatFormatting.BLUE), false);
-                }
-
-                player.displayClientMessage(INFO_HELP_LINK.comp(helpTarget), false);
+                showRequestError(player, config, systemPrompt, requestResult, e);
             }
         });
     }
 
+    private void showRequestError(ServerPlayer player, ConfigurationHandler.Config config, String systemPrompt,
+                                  ChatGPTRequest.RequestResult requestResult, Exception e) {
+        LOGGER.error("Error processing LLM response", e);
+
+        Randomizer.ErrorType type = Randomizer.ErrorType.GENERAL;
+        int code = requestResult == null ? -1 : requestResult.errorCode();
+        if (code == -1) {
+            type = Randomizer.ErrorType.CONNECTION;
+        } else if (code == 401 || (config.getApiKey() == null || config.getApiKey().isEmpty())) {
+            type = Randomizer.ErrorType.CODE401;
+        } else if (code == 403) {
+            type = Randomizer.ErrorType.CODE403;
+        } else if (code == 429) {
+            type = Randomizer.ErrorType.CODE429;
+        } else if (code == 500) {
+            type = Randomizer.ErrorType.CODE500;
+        } else if (code == 503) {
+            type = Randomizer.ErrorType.CODE503;
+        }
+        Component helpTarget = Component.literal(Randomizer.HELP_TARGET)
+                .withStyle(ChatFormatting.BLUE);
+
+        TR randomError = Randomizer.getRandomError(type);
+        MutableComponent randomComp = randomError.comp(helpTarget);
+        this.addMessage(randomComp.getString(), ChatDataManager.ChatSender.ASSISTANT, player, systemPrompt, false);
+
+        MutableComponent errorComp = ERROR_PREFIX.comp();
+        if (e.getMessage() != null && !e.getMessage().isEmpty()) {
+            errorComp.append(Component.literal(truncateString(e.getMessage(), 50)));
+        }
+        player.displayClientMessage(errorComp.withStyle(ChatFormatting.RED), false);
+
+        if (!previousMessages.isEmpty()) {
+            previousMessages.remove(previousMessages.size() - 1);
+        }
+
+        TR solution = getSolutionMessage(code);
+        if (solution != null) {
+            player.displayClientMessage(solution.comp().withStyle(ChatFormatting.BLUE), false);
+        }
+
+        player.displayClientMessage(INFO_HELP_LINK.comp(helpTarget), false);
+    }
+
     public static String truncateString(String input, int maxLength) {
-        return input.length() > maxLength ? input.substring(0, maxLength - 3) + "..." : input;
+        if (input.length() <= maxLength) return input;
+        return maxLength < 3 ? prefix(input, maxLength) : prefix(input, maxLength - 3) + "...";
+    }
+
+    private static String prefix(String input, int limit) {
+        if (limit <= 0) return "";
+        if (limit >= input.length()) return input;
+        return input.substring(0, Character.isHighSurrogate(input.charAt(limit - 1)) ? limit - 1 : limit);
     }
 
     public static boolean isAmbientContext(String message) {
@@ -1087,7 +1020,7 @@ public class EntityChatData {
     }
 
     public void addMessage(String message, ChatDataManager.ChatSender sender, ServerPlayer player, String systemPrompt, boolean triggerAdvancement) {
-        String truncatedMessage = message.substring(0, Math.min(message.length(), ChatDataManager.MAX_CHAR_IN_USER_MESSAGE));
+        String truncatedMessage = prefix(message, ChatDataManager.MAX_CHAR_IN_USER_MESSAGE);
 
         String playerName = player.getDisplayName().getString();
         this.currentPlayerId = player.getStringUUID();
@@ -1129,7 +1062,7 @@ public class EntityChatData {
 
         if (sender == ChatDataManager.ChatSender.ASSISTANT && triggerAdvancement) {
             AdvancementHelper.chatExchange(player, this);
-            Mob entity = (Mob) ServerEntityFinder.getEntityByUUID((ServerLevel) player.level(), UUID.fromString(entityId));
+            Mob entity = ServerEntityFinder.getMobByUUID((ServerLevel) player.level(), UUID.fromString(entityId));
             if (entity != null) {
                 AdvancementHelper.checkInnerCircle(player, entity);
 
@@ -1142,7 +1075,13 @@ public class EntityChatData {
     }
 
     public List<String> getWrappedLines() {
-        return LineWrapper.wrapLines(this.currentMessage, ChatDataManager.MAX_CHAR_PER_LINE);
+        int width = ChatDataManager.MAX_CHAR_PER_LINE;
+        if (wrappedLines == null || wrappedWidth != width || !Objects.equals(wrappedMessage, currentMessage)) {
+            wrappedLines = List.copyOf(LineWrapper.wrapLines(currentMessage, width));
+            wrappedWidth = width;
+            wrappedMessage = currentMessage;
+        }
+        return wrappedLines;
     }
 
     public boolean isEndOfMessage() {
@@ -1150,16 +1089,25 @@ public class EntityChatData {
         return currentLineNumber + ChatDataManager.DISPLAY_NUM_LINES >= totalLines;
     }
 
-    public void setLineNumber(Integer lineNumber) {
-        int totalLines = this.getWrappedLines().size();
-        currentLineNumber = Math.min(Math.max(lineNumber, 0), totalLines);
+    private int pageStart(int line) {
+        if (line <= 0) return 0;
+        int pageSize = ChatDataManager.DISPLAY_NUM_LINES;
+        int lastPage = Math.max(0, getWrappedLines().size() - 1) / pageSize;
+        return Math.min(line / pageSize, lastPage) * pageSize;
+    }
 
+    public void setLineNumber(Integer lineNumber) {
+        if (status != ChatDataManager.ChatStatus.DISPLAY || lineNumber == null) return;
+        currentLineNumber = pageStart(lineNumber);
         ServerPackets.BroadcastEntityMessage(this);
     }
 
-    public void setStatus(ChatDataManager.ChatStatus new_status) {
-        status = new_status;
-
-        ServerPackets.BroadcastEntityMessage(this);
+    public void setStatus(ChatDataManager.ChatStatus requested) {
+        if (sender != ChatDataManager.ChatSender.ASSISTANT) return;
+        if (status == ChatDataManager.ChatStatus.DISPLAY && requested == ChatDataManager.ChatStatus.HIDDEN
+                || status == ChatDataManager.ChatStatus.HIDDEN && requested == ChatDataManager.ChatStatus.DISPLAY) {
+            status = requested;
+            ServerPackets.BroadcastEntityMessage(this);
+        }
     }
 }

@@ -166,4 +166,41 @@ public class StructuredResponseParserTests {
         assertEquals("RETURN_HOME", parsed.getBehaviors().get(1).getName());
         assertEquals("GUARD_HOME", parsed.getBehaviors().get(2).getName());
     }
+
+    @Test
+    public void longTruncationKeepsOnlyCompleteSpeechAndMood() {
+        String text = "x".repeat(32_768);
+        ParsedMessage parsed = MessageParser.parseMessage("{\"message\":\"" + text
+                + "\\\"!\",\"mood\":\"calm\",\"memory_updates\":[\"skip\"],\"actions\":[");
+        assertEquals(text + "\"!", parsed.getCleanedMessage());
+        assertEquals("calm", parsed.getMood());
+        assertTrue(parsed.getBehaviors().isEmpty());
+        assertTrue(parsed.getMemoryUpdates().isEmpty());
+        assertEquals("", MessageParser.parseMessage("{\"message\":\"" + text + "\\\"").getCleanedMessage());
+    }
+
+    @Test
+    public void missingResponseHasNoTextOrActions() {
+        ParsedMessage parsed = MessageParser.parseMessage(null);
+        assertEquals("", parsed.getCleanedMessage());
+        assertEquals("", parsed.getOriginalMessage());
+        assertTrue(parsed.getBehaviors().isEmpty());
+    }
+
+    @Test
+    public void overflowingLegacyArgumentDoesNotDiscardSpeechOrOtherActions() {
+        ParsedMessage parsed = MessageParser.parseMessage("Hi <FRIENDSHIP:2147483648><WAIT><FRIENDSHIP: -2>");
+        assertEquals("Hi", parsed.getCleanedMessage());
+        assertEquals(2, parsed.getBehaviors().size());
+        assertEquals("WAIT", parsed.getBehaviors().get(0).getName());
+        assertEquals(-2, parsed.getBehaviors().get(1).getArgument());
+    }
+
+    @Test
+    public void wrappedChatSkipsUnrelatedObjectsAndIgnoresQuotedBraces() {
+        ParsedMessage parsed = MessageParser.parseMessage(
+                "Here: {} {\"message\":\"say \\\"}\\\" {\",\"actions\":[{\"type\":\"FOLLOW\"}]} end");
+        assertEquals("say \"}\" {", parsed.getCleanedMessage());
+        assertEquals("FOLLOW", parsed.getBehaviors().get(0).getName());
+    }
 }

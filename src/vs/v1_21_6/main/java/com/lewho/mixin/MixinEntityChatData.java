@@ -4,7 +4,9 @@
 package com.lewho.mixin;
 
 import com.lewho.chat.ChatDataManager;
-import com.lewho.chat.EntityChatData;
+import com.lewho.inventory.MobInventory;
+import com.lewho.utils.NbtCompoundHelper;
+import com.mojang.serialization.Codec;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.storage.ValueInput;
@@ -27,10 +29,7 @@ public abstract class MixinEntityChatData {
             at = @At("TAIL"))
     private void writeChatData(ValueOutput valueOutput, CallbackInfo ci) {
         UUID uuid = this.getUUID();
-        EntityChatData chatData =
-                ChatDataManager.getServerInstance().getOrCreateChatData(uuid.toString());
-
-        if (!chatData.characterSheet.isEmpty()) {
+        if (ChatDataManager.getServerInstance().hasCharacter(uuid.toString())) {
             valueOutput.store("CCUUID", UUIDUtil.CODEC, uuid);
         }
     }
@@ -38,13 +37,13 @@ public abstract class MixinEntityChatData {
     @Inject(method = "load(Lnet/minecraft/world/level/storage/ValueInput;)V",
             at = @At("TAIL"))
     private void readChatData(ValueInput valueInput, CallbackInfo ci) {
+        MobInventory.finishLoad(this);
         UUID current = this.getUUID();
 
-        valueInput.read("CCUUID", UUIDUtil.CODEC).ifPresent(original -> {
-            if (!original.equals(current)) {
-                ChatDataManager.getServerInstance()
-                        .updateUUID(original.toString(), current.toString());
-            }
-        });
+        UUID original = valueInput.read("CCUUID", Codec.PASSTHROUGH)
+                .map(raw -> NbtCompoundHelper.decodeUuid(raw.getValue())).orElse(null);
+        if (original != null && !original.equals(current)) {
+            ChatDataManager.getServerInstance().updateUUID(original.toString(), current.toString());
+        }
     }
 }

@@ -24,7 +24,7 @@ public class LineWrapper {
                 lastSpace = i;
             }
 
-            if (lineWidth + charWidth > maxWidth) {
+            if (i > lineStart && lineWidth + charWidth > maxWidth) {
                 int breakPos;
                 if (lastSpace >= lineStart) {
                     breakPos = lastSpace;

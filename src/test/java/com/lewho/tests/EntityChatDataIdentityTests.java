@@ -4,6 +4,7 @@ package com.lewho.tests;
 
 import com.lewho.chat.EntityChatData;
 import com.lewho.chat.PlayerData;
+import com.lewho.chat.SocialEventType;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -12,6 +13,25 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class EntityChatDataIdentityTests {
+
+    @Test
+    public void changesToAnInheritedRelationshipStayWithOnePlayer() {
+        EntityChatData data = new EntityChatData("mob");
+        PlayerData legacy = data.getPlayerData("");
+        legacy.friendship = 2;
+        legacy.socialSummary = "Old village";
+
+        PlayerData alex = data.getPlayerData("uuid-a", "Alex");
+        alex.friendship = -1;
+        alex.recordSocialEvent(SocialEventType.DAMAGE_DEALT, "Alex hit me");
+
+        PlayerData sam = data.getPlayerData("uuid-b", "Sam");
+        assertEquals(2, sam.friendship);
+        assertEquals("Old village", sam.socialSummary);
+        assertEquals(0, legacy.harmfulActions);
+        assertSame(alex, data.getPlayerData("uuid-a", "New name"));
+        assertEquals(1, alex.harmfulActions);
+    }
 
     @Test
     public void getPlayerDataMigratesLegacyNameEntryToStableUuidKey() {

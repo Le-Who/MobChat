@@ -9,6 +9,7 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import com.lewho.commands.ConfigurationHandler;
 import com.lewho.json.ChatGPTResponse;
+import com.lewho.json.JsonFragments;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -18,12 +19,22 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.zip.GZIPInputStream;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 
 public class ChatGPTRequest {
     public static final Logger LOGGER = LoggerFactory.getLogger("creaturechat");
     private static final Gson GSON = new Gson();
+    private static final ThreadPoolExecutor HTTP = new ThreadPoolExecutor(
+            0, 16, 30, TimeUnit.SECONDS, new SynchronousQueue<>(), task -> {
+                Thread worker = new Thread(task, "MobChat HTTP");
+                worker.setDaemon(true);
+                return worker;
+            });
     public static String lastErrorMessage;
     public static int lastErrorCode = 0;
     public static String lastFinishReason;
@@ -280,7 +291,31 @@ public class ChatGPTRequest {
         return removeQuotes(errorResponse);
     }
 
+    private static String expandSystemPrompt(String template, Map<String, String> context) {
+        int start = template.indexOf("{{");
+        if (start < 0 || context.isEmpty()) return template;
+        for (var entry : context.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || key.indexOf('{') >= 0 || key.indexOf('}') >= 0 || entry.getValue() == null) {
+                return replacePlaceholders(template, context);
+            }
+        }
+
+        StringBuilder prompt = new StringBuilder(template.length());
+        int from = 0;
+        do {
+            int end = template.indexOf("}}", start + 2);
+            String value = end < 0 ? null : context.get(template.substring(start + 2, end));
+            if (value == null || value.indexOf('{') >= 0) return replacePlaceholders(template, context);
+            prompt.append(template, from, start).append(value);
+            from = end + 2;
+            start = template.indexOf("{{", from);
+        } while (start >= 0);
+        return prompt.append(template, from, template.length()).toString();
+    }
+
     public static String replacePlaceholders(String template, Map<String, String> replacements) {
+        if (!template.contains("{{")) return template;
         String result = template;
         for (Map.Entry<String, String> entry : replacements.entrySet()) {
             result = result.replace("{{" + entry.getKey() + "}}", entry.getValue());
@@ -326,8 +361,14 @@ public class ChatGPTRequest {
             boolean forceNative) {
         RequestSnapshot snapshot = snapshotRequest(config, systemPrompt, contextData, messageHistory, outputMode);
         boolean nativeGemini = forceNative || isNativeGeminiUrl(snapshot.config().getUrl());
-        return CompletableFuture.supplyAsync(() -> runRequest(snapshot, nativeGemini))
-                .thenApply(ChatGPTRequest::publishLegacyDiagnostics);
+        CompletableFuture<RequestResult> result;
+        try {
+            result = CompletableFuture.supplyAsync(() -> runRequest(snapshot, nativeGemini), HTTP);
+        } catch (RejectedExecutionException busy) {
+            result = CompletableFuture.completedFuture(failedResult(snapshot, -2,
+                    "MobChat is busy. Please try again shortly."));
+        }
+        return result.thenApply(ChatGPTRequest::publishLegacyDiagnostics);
     }
 
     private record RequestSnapshot(
@@ -366,28 +407,21 @@ public class ChatGPTRequest {
         StructuredOutputMode mode = outputMode == null ? StructuredOutputMode.NONE : outputMode;
         int maxOutputTokens = effectiveMaxOutputTokens(config.getMaxOutputTokens(), mode, config.getThinkingLevel());
         Map<String, String> context = contextData == null ? Map.of() : new HashMap<>(contextData);
-        String systemMessage = replacePlaceholders(systemPrompt == null ? "" : systemPrompt, context);
-        List<ChatGPTRequestMessage> history = new ArrayList<>();
-        int remainingContextTokens = (int) (Math.max(0, config.getMaxContextTokens() - maxOutputTokens)
+        String systemMessage = expandSystemPrompt(systemPrompt == null ? "" : systemPrompt, context);
+        Deque<ChatGPTRequestMessage> history = new ArrayDeque<>();
+        int contextBudget = (int) (Math.max(0L, (long) config.getMaxContextTokens() - maxOutputTokens)
                 * config.getPercentOfContext());
-        int usedTokens = estimateTokenSize("system: " + systemMessage);
+        long usedTokens = estimateTokenSize("system", systemMessage);
         if (messageHistory != null) {
-            List<ChatGPTRequestMessage> copiedHistory = new ArrayList<>();
-            for (ChatMessage message : messageHistory) {
-                copiedHistory.add(new ChatGPTRequestMessage(
-                        message.sender.toString().toLowerCase(Locale.ENGLISH),
-                        replacePlaceholders(message.message, context)));
+            var messages = messageHistory.listIterator(messageHistory.size());
+            while (messages.hasPrevious() && usedTokens < contextBudget) {
+                ChatMessage message = messages.previous();
+                String role = message.sender == ChatDataManager.ChatSender.USER ? "user" : "assistant";
+                String content = replacePlaceholders(message.message, context);
+                usedTokens += estimateTokenSize(role, content);
+                if (usedTokens > contextBudget) break;
+                history.addFirst(new ChatGPTRequestMessage(role, content));
             }
-            for (int i = copiedHistory.size() - 1; i >= 0; i--) {
-                ChatGPTRequestMessage message = copiedHistory.get(i);
-                int messageTokens = estimateTokenSize(message.role + ": " + message.content);
-                if (usedTokens + messageTokens > remainingContextTokens) {
-                    break;
-                }
-                history.add(message);
-                usedTokens += messageTokens;
-            }
-            Collections.reverse(history);
         }
         List<String> secrets = new ArrayList<>();
         if (config.getApiKey() != null) {
@@ -404,7 +438,7 @@ public class ChatGPTRequest {
         ConfigurationHandler.Config config = snapshot.config();
         ApiUsageLimiter limiter = usageLimiter;
         String apiUrl = config.getUrl();
-        int timeout = config.getTimeout() * 1000;
+        int timeout = (int) Math.min(Integer.MAX_VALUE, Math.max(1, config.getTimeout()) * 1000L);
         int keyCount = Math.max(1, config.getApiKeyCount());
         int modelCount = Math.max(1, config.getModelCount());
         int maxAttempts = keyCount * modelCount;
@@ -583,8 +617,8 @@ public class ChatGPTRequest {
         }
     }
 
-    private static int estimateTokenSize(String text) {
-        return (int) Math.round(text.length() / 3.5);
+    private static long estimateTokenSize(String role, String content) {
+        return Math.round((role.length() + 2L + content.length()) / 3.5);
     }
 
     public static void resetUsageLimiterForTests() {
@@ -738,7 +772,7 @@ public class ChatGPTRequest {
                     + ", finish_reason=" + finishReason
                     + ", max_tokens=" + maxOutputTokens;
         }
-        if (!containsCompleteJsonObject(content)) {
+        if (!JsonFragments.containsObject(content)) {
             return "Structured AI response did not include a complete JSON object: mode=" + outputMode
                     + ", model=" + modelName
                     + ", finish_reason=" + finishReason
@@ -758,50 +792,5 @@ public class ChatGPTRequest {
             normalized = normalized.replace("  ", " ");
         }
         return normalized.length() > 160 ? normalized.substring(0, 160) + "..." : normalized;
-    }
-
-    private static boolean containsCompleteJsonObject(String input) {
-        if (input == null) {
-            return false;
-        }
-        int depth = 0;
-        boolean started = false;
-        boolean inString = false;
-        boolean escaped = false;
-
-        for (int i = 0; i < input.length(); i++) {
-            char current = input.charAt(i);
-            if (!started) {
-                if (current == '{') {
-                    started = true;
-                    depth = 1;
-                }
-                continue;
-            }
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-            if (inString && current == '\\') {
-                escaped = true;
-                continue;
-            }
-            if (current == '"') {
-                inString = !inString;
-                continue;
-            }
-            if (inString) {
-                continue;
-            }
-            if (current == '{') {
-                depth++;
-            } else if (current == '}') {
-                depth--;
-                if (depth == 0) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 }

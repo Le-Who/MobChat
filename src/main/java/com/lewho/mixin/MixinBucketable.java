@@ -4,7 +4,7 @@
 package com.lewho.mixin;
 
 import com.lewho.chat.ChatDataManager;
-import org.slf4j.Logger;
+import com.lewho.utils.NbtCompoundHelper;
 import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -21,21 +21,18 @@ import net.minecraft.world.item.ItemStack;
 public interface MixinBucketable {
     @Inject(method = "saveDefaultDataToBucketTag(Lnet/minecraft/world/entity/Mob;Lnet/minecraft/world/item/ItemStack;)V", at = @At("TAIL"))
     private static void addCCUUIDToStack(Mob entity, ItemStack stack, CallbackInfo ci) {
-        Logger LOGGER = LoggerFactory.getLogger("creaturechat");
         UUID originalUUID = entity.getUUID();
-        LOGGER.info("Saving original UUID of bucketed entity: " + originalUUID);
+        LoggerFactory.getLogger("creaturechat").info("Saving bucketed entity UUID {}", originalUUID);
 
         CompoundTag nbt = stack.getOrCreateTag();
-        nbt.putUUID("CCUUID", originalUUID);
+        NbtCompoundHelper.putUuid(nbt, "CCUUID", originalUUID);
     }
 
     @Inject(method = "loadDefaultDataFromBucketTag(Lnet/minecraft/world/entity/Mob;Lnet/minecraft/nbt/CompoundTag;)V", at = @At("TAIL"))
     private static void readCCUUIDFromNbt(Mob entity, CompoundTag nbt, CallbackInfo ci) {
-        Logger LOGGER = LoggerFactory.getLogger("creaturechat");
         UUID newUUID = entity.getUUID();
-        if (nbt.contains("CCUUID")) {
-            UUID originalUUID = nbt.getUUID("CCUUID");
-            LOGGER.info("Duplicating bucketed chat data for original UUID (" + originalUUID + ") to cloned entity: (" + newUUID + ")");
+        UUID originalUUID = NbtCompoundHelper.getUuid(nbt, "CCUUID");
+        if (originalUUID != null && !originalUUID.equals(newUUID)) {
             ChatDataManager.getServerInstance().updateUUID(originalUUID.toString(), newUUID.toString());
         }
     }

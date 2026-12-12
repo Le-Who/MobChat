@@ -27,9 +27,6 @@ public final class MobHandSlot extends Slot {
 
     @Override
     public void setChanged() {
-        if (container instanceof MobInventory inventory) {
-            inventory.markHandMirror(getContainerSlot());
-        }
         super.setChanged();
         equip.accept(getItem().copy());
     }

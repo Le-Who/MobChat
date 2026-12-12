@@ -24,7 +24,6 @@ import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.boss.EnderDragonPart;
@@ -40,7 +39,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.stream.Collectors;
 
 public class BubbleRenderer {
@@ -55,7 +53,15 @@ public class BubbleRenderer {
     public static List<String> whitelist = new ArrayList<>();
     public static List<String> blacklist = new ArrayList<>();
     private static int queryEntityDataCount = 0;
-    private static List<Entity> relevantEntities;
+    private static List<Entity> relevantEntities = List.of();
+    private static Level renderedWorld;
+
+    public static void reset() {
+        relevantEntities = List.of();
+        renderedWorld = null;
+        queryEntityDataCount = 0;
+        BubbleLocationManager.clear();
+    }
 
     public static void drawTextBubbleBackground(String base_name, PoseStack matrices, float x, float y, float width, float height, int friendship) {
         ShaderHelper.setTexturedShader();
@@ -298,19 +304,11 @@ public class BubbleRenderer {
                                  MultiBufferSource immediate, float lineSpacing, int fullBright, float yOffset) {
         Font fontRenderer = Minecraft.getInstance().font;
         Matrix4f textMatrix = new Matrix4f(matrix).translate(0.0F, 0.0F, TEXT_Z_OFFSET);
-        int currentLineIndex = 0;
-
-        for (String lineText : lines) {
-            if (currentLineIndex >= starting_line && currentLineIndex < ending_line) {
-                fontRenderer.drawInBatch(lineText, -fontRenderer.width(lineText) / 2f, yOffset, 0xffffffff,
-                        false, textMatrix, immediate, DisplayMode.NORMAL, 0, fullBright);
-                yOffset += fontRenderer.lineHeight + lineSpacing;
-            }
-            currentLineIndex++;
-
-            if (currentLineIndex > ending_line) {
-                break;
-            }
+        for (int i = Math.max(0, starting_line); i < ending_line; i++) {
+            String lineText = lines.get(i);
+            fontRenderer.drawInBatch(lineText, -fontRenderer.width(lineText) / 2f, yOffset, 0xffffffff,
+                    false, textMatrix, immediate, DisplayMode.NORMAL, 0, fullBright);
+            yOffset += fontRenderer.lineHeight + lineSpacing;
         }
     }
 
@@ -345,22 +343,23 @@ public class BubbleRenderer {
 
         Camera camera = context.camera();
         Entity cameraEntity = camera.getEntity();
-        if (cameraEntity == null) return;
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (cameraEntity == null || player == null || cameraEntity.level() != player.level()) {
+            reset();
+            return;
+        }
         Level world = cameraEntity.level();
-
-        Vec3 pos = cameraEntity.position();
-        AABB area = new AABB(pos.x - renderDistance, pos.y - renderDistance, pos.z - renderDistance,
-                pos.x + renderDistance, pos.y + renderDistance, pos.z + renderDistance);
 
         Font fontRenderer = Minecraft.getInstance().font;
         PoseStack matrices = context.matrixStack();
         MultiBufferSource immediate = context.consumers();
 
-        Vec3 interpolatedCameraPos = new Vec3(camera.getPosition().x, camera.getPosition().y, camera.getPosition().z);
+        Vec3 interpolatedCameraPos = camera.getPosition();
 
-        queryEntityDataCount++;
-
-        if (queryEntityDataCount % 3 == 0 || relevantEntities == null) {
+        if (world != renderedWorld || ++queryEntityDataCount >= 3) {
+            Vec3 pos = cameraEntity.position();
+            AABB area = new AABB(pos.x - renderDistance, pos.y - renderDistance, pos.z - renderDistance,
+                    pos.x + renderDistance, pos.y + renderDistance, pos.z + renderDistance);
             List<Entity> nearbyEntities = world.getEntities(null, area);
 
             relevantEntities = nearbyEntities.stream()
@@ -381,7 +380,9 @@ public class BubbleRenderer {
                     })
                     .collect(Collectors.toList());
 
+            renderedWorld = world;
             queryEntityDataCount = 0;
+            BubbleLocationManager.clear();
         }
 
         for (Entity entity : relevantEntities) {
@@ -419,83 +420,60 @@ public class BubbleRenderer {
 
             double yaw = -(Math.atan2(difference.z, difference.x) + Math.PI / 2D);
 
-            float halfYaw = (float) yaw * 0.5f;
-            double sinHalfYaw = Mth.sin(halfYaw);
-            double cosHalfYaw = Mth.cos(halfYaw);
-            Quaternionf yawRotation = new Quaternionf(0, sinHalfYaw, 0, cosHalfYaw);
-
-            matrices.mulPose(yawRotation);
-
             double horizontalDistance = Math.sqrt(difference.x * difference.x + difference.z * difference.z);
             double pitch = Math.atan2(difference.y, horizontalDistance);
-
-            float halfPitch = (float) pitch * 0.5f;
-            double sinHalfPitch = Mth.sin(halfPitch);
-            double cosHalfPitch = Mth.cos(halfPitch);
-            Quaternionf pitchRotation = new Quaternionf(sinHalfPitch, 0, 0, cosHalfPitch);
-
-            matrices.mulPose(pitchRotation);
+            Quaternionf rotation = new Quaternionf().rotationY((float) yaw).rotateX((float) pitch);
+            matrices.mulPose(rotation);
 
             Matrix4f matrix = matrices.last().pose();
 
-            LocalPlayer player = Minecraft.getInstance().player;
-
-            EntityChatData chatData = null;
-            PlayerData playerData = null;
-            if (entity instanceof Mob) {
-                chatData = ChatDataManager.getClientInstance().getOrCreateChatData(entity.getStringUUID());
-                if (chatData != null) {
-                    playerData = chatData.getPlayerData(player.getStringUUID(), player.getDisplayName().getString());
-                }
-            } else if (entity instanceof Player) {
-                chatData = PlayerMessageManager.getMessage(entity.getUUID());
-                playerData = new PlayerData();
-            }
+            EntityChatData chatData = entity instanceof Mob
+                    ? ChatDataManager.getClientInstance().entityChatDataMap.get(entity.getStringUUID())
+                    : PlayerMessageManager.getMessage(entity.getUUID());
+            PlayerData playerData = entity instanceof Mob && chatData != null && chatData.players != null
+                    ? chatData.players.get(player.getStringUUID()) : null;
+            int friendship = playerData == null ? 0 : playerData.friendship;
 
             float minTextHeight = (ChatDataManager.DISPLAY_NUM_LINES * (fontRenderer.lineHeight + lineSpacing)) + (DISPLAY_PADDING * 2);
             float scaledTextHeight = 0;
 
-            if (chatData != null) {
-                List<String> lines = chatData.getWrappedLines();
-                float linesDisplayed = 0;
-                int starting_line = chatData.currentLineNumber;
-                int ending_line = Math.min(chatData.currentLineNumber + ChatDataManager.DISPLAY_NUM_LINES, lines.size());
-
-                linesDisplayed = ending_line - starting_line;
-
-                scaledTextHeight = linesDisplayed * (fontRenderer.lineHeight + lineSpacing);
-                scaledTextHeight = Math.max(scaledTextHeight, minTextHeight);
+            if (chatData != null || entity instanceof Mob) {
+                var status = chatData == null ? ChatDataManager.ChatStatus.NONE : chatData.status;
+                List<String> lines = status == ChatDataManager.ChatStatus.DISPLAY ? chatData.getWrappedLines() : List.of();
+                int starting_line = chatData == null ? 0 : chatData.currentLineNumber;
+                int ending_line = Math.min(starting_line + ChatDataManager.DISPLAY_NUM_LINES, lines.size());
+                scaledTextHeight = minTextHeight;
 
                 if (entity instanceof Mob) {
                     BubbleLocationManager.updateBubbleData(entity.getUUID(), bubblePosition,
-                            128F / (1 / 0.02F), (scaledTextHeight + 25F) / (1 / 0.02F), yaw, pitch);
+                            128F * 0.02F, (scaledTextHeight + 25F) * 0.02F, rotation);
                 }
 
                 matrices.scale(-0.02F, -0.02F, 0.02F);
 
                 matrices.translate(0F, -scaledTextHeight - textHeaderHeight - textFooterHeight, 0F);
 
-                if (chatData.status == ChatDataManager.ChatStatus.NONE) {
+                if (status == ChatDataManager.ChatStatus.NONE) {
                     drawIcon("button-chat", matrices, -16, textHeaderHeight, 32, 17);
 
                     drawEntityName(entity, matrix, immediate, fullBright, 24F + DISPLAY_PADDING, true);
 
-                } else if (chatData.status == ChatDataManager.ChatStatus.PENDING) {
+                } else if (status == ChatDataManager.ChatStatus.PENDING) {
                     drawIcon("button-dot-" + animationFrame, matrices, -16, textHeaderHeight, 32, 17);
 
-                } else if (chatData.sender == ChatDataManager.ChatSender.ASSISTANT && chatData.status != ChatDataManager.ChatStatus.HIDDEN) {
+                } else if (chatData.sender == ChatDataManager.ChatSender.ASSISTANT && status != ChatDataManager.ChatStatus.HIDDEN) {
                     drawEntityName(entity, matrix, immediate, fullBright, 24F + DISPLAY_PADDING, true);
 
-                    drawTextBubbleBackground("text-top", matrices, -64, 0, 128, scaledTextHeight, playerData.friendship);
+                    drawTextBubbleBackground("text-top", matrices, -64, 0, 128, scaledTextHeight, friendship);
 
                     drawEntityIcon(matrices, entity, -82, 7, 32, 32);
 
-                    drawFriendshipStatus(matrices, 51, 18, 31, 21, playerData.friendship);
+                    drawFriendshipStatus(matrices, 51, 18, 31, 21, friendship);
 
-                    if (chatData.currentLineNumber > 0) {
+                    if (starting_line > 0) {
                         drawIcon("arrow-left", matrices, -63, scaledTextHeight + 29, 16, 16);
                     }
-                    if (!chatData.isEndOfMessage()) {
+                    if (ending_line < lines.size()) {
                         drawIcon("arrow-right", matrices, 47, scaledTextHeight + 29, 16, 16);
                     } else {
                         drawIcon("keyboard", matrices, 47, scaledTextHeight + 28, 16, 16);
@@ -503,21 +481,21 @@ public class BubbleRenderer {
 
                     drawMessageText(matrix, lines, starting_line, ending_line, immediate, lineSpacing, fullBright, 40.0F + DISPLAY_PADDING);
 
-                } else if (chatData.sender == ChatDataManager.ChatSender.ASSISTANT && chatData.status == ChatDataManager.ChatStatus.HIDDEN) {
+                } else if (chatData.sender == ChatDataManager.ChatSender.ASSISTANT && status == ChatDataManager.ChatStatus.HIDDEN) {
                     drawEntityName(entity, matrix, immediate, fullBright, 24F + DISPLAY_PADDING, false);
 
-                    if (playerData.friendship == 3) {
+                    if (friendship == 3) {
                         drawIcon("button-chat-friend", matrices, -16, textHeaderHeight, 32, 17);
-                    } else if (playerData.friendship == -3) {
+                    } else if (friendship == -3) {
                         drawIcon("button-chat-enemy", matrices, -16, textHeaderHeight, 32, 17);
                     } else {
                         drawIcon("button-chat", matrices, -16, textHeaderHeight, 32, 17);
                     }
 
-                } else if (chatData.sender == ChatDataManager.ChatSender.USER && chatData.status == ChatDataManager.ChatStatus.DISPLAY) {
+                } else if (chatData.sender == ChatDataManager.ChatSender.USER && status == ChatDataManager.ChatStatus.DISPLAY) {
                     drawEntityName(entity, matrix, immediate, fullBright, 24F + DISPLAY_PADDING, true);
 
-                    drawTextBubbleBackground("text-top-player", matrices, -64, 0, 128, scaledTextHeight, playerData.friendship);
+                    drawTextBubbleBackground("text-top-player", matrices, -64, 0, 128, scaledTextHeight, friendship);
 
                     drawPlayerIcon(matrices, entity, -75, 14, 18, 18);
 
@@ -556,11 +534,5 @@ public class BubbleRenderer {
 
             matrices.popPose();
         }
-
-        List<UUID> activeEntityUUIDs = relevantEntities.stream()
-                .map(Entity::getUUID)
-                .collect(Collectors.toList());
-
-        BubbleLocationManager.performCleanup(activeEntityUUIDs);
     }
 }

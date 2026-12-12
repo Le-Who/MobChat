@@ -24,8 +24,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 public class ChatDataManager {
-    private static final ChatDataManager SERVER_INSTANCE = new ChatDataManager(true);
-    private static final ChatDataManager CLIENT_INSTANCE = new ChatDataManager(false);
+    private static final ChatDataManager SERVER_INSTANCE = new ChatDataManager();
+    private static final ChatDataManager CLIENT_INSTANCE = new ChatDataManager();
     public static final Logger LOGGER = LoggerFactory.getLogger("creaturechat");
     public static int MAX_CHAR_PER_LINE = 20;
     public static int DISPLAY_NUM_LINES = 3;
@@ -64,13 +64,10 @@ public class ChatDataManager {
         ambientResponseBuckets.clear();
     }
 
-    private ChatDataManager(Boolean server_only) {
+    private ChatDataManager() {
         entityChatDataMap = new ConcurrentHashMap<>();
         autoResponseBuckets = new ConcurrentHashMap<>();
         ambientResponseBuckets = new ConcurrentHashMap<>();
-
-        if (server_only) {
-        }
     }
 
     public static ChatDataManager getServerInstance() {
@@ -82,7 +79,12 @@ public class ChatDataManager {
     }
 
     public EntityChatData getOrCreateChatData(String entityId) {
-        return entityChatDataMap.computeIfAbsent(entityId, k -> new EntityChatData(entityId));
+        return entityChatDataMap.computeIfAbsent(entityId, EntityChatData::new);
+    }
+
+    public boolean hasCharacter(String entityId) {
+        EntityChatData data = entityChatDataMap.get(entityId);
+        return data != null && !data.characterSheet.isEmpty();
     }
 
     public ChatSession getSession(MinecraftServer server) {
@@ -116,15 +118,8 @@ public class ChatDataManager {
             return null;
         }
         String entityId = data.entityId;
-        if (entityId == null) {
-            return null;
-        }
-        UUID entityUuid;
-        try {
-            entityUuid = UUID.fromString(entityId);
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
+        UUID entityUuid = parseUuid(entityId);
+        if (entityUuid == null) return null;
         Entity found = world.getEntity(entityUuid);
         if (!(found instanceof Mob entity)) {
             return null;
@@ -288,25 +283,20 @@ public class ChatDataManager {
     public String GetLightChatData(String playerId, String playerName, PlayerChatPreferences preferences) {
         try {
             HashMap<String, EntityChatDataLight> lightVersionMap = new HashMap<>();
-            UUID viewerId = parsePlayerId(playerId);
+            UUID viewerId = parseUuid(playerId);
             PlayerChatPreferences effectivePreferences = preferences == null ? new PlayerChatPreferences() : preferences;
-            this.entityChatDataMap.forEach((name, entityChatData) -> {
-                if (effectivePreferences.canReceiveEntityUpdate(viewerId, entityChatData.currentPlayerId, entityChatData.sender)) {
-                    lightVersionMap.put(name, entityChatData.toLightVersion(playerId, playerName));
-                }
-            });
+            entityChatDataMap.forEach((id, data) -> lightVersionMap.put(id,
+                    new EntityChatDataLight(data, playerId, playerName, effectivePreferences.bubbleFor(viewerId, data))));
             return GSON.toJson(lightVersionMap);
         } catch (Exception e) {
             return "";
         }
     }
 
-    private static UUID parsePlayerId(String playerId) {
-        if (playerId == null || playerId.isBlank()) {
-            return null;
-        }
+    static UUID parseUuid(String id) {
+        if (id == null) return null;
         try {
-            return UUID.fromString(playerId);
+            return UUID.fromString(id);
         } catch (IllegalArgumentException e) {
             return null;
         }
@@ -323,7 +313,7 @@ public class ChatDataManager {
             }
             return;
         }
-        entityChatDataMap.values().removeIf(entityChatData -> entityChatData.status == ChatStatus.NONE);
+        entityChatDataMap.values().removeIf(EntityChatData::isDisposable);
 
         try {
             if (chatDataFile.save(this.entityChatDataMap)) {

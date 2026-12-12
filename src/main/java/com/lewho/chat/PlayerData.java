@@ -3,11 +3,11 @@
 // Assets CC-BY-NC-SA-4.0; CreatureChat™ trademark © lewho LLC - unauthorized use prohibited
 package com.lewho.chat;
 
-public class PlayerData {
+public class PlayerData implements Cloneable {
     private static final int MAX_SOCIAL_SUMMARY_CHARS = 180;
 
     public int friendship;
-    public int lastDamageFriendship;
+    public int lastDamageFriendship = Integer.MIN_VALUE;
     public int signFlipCount;
     public int lastSign;
     public boolean seenHigh;
@@ -31,39 +31,16 @@ public class PlayerData {
     public int helpfulActions;
     public int harmfulActions;
     public int socialEventCount;
-    public String socialSummary;
+    public String socialSummary = "";
     public long lastDamageReactionAt;
     public int suppressedDamageReactionCount;
 
-    public PlayerData() {
-        this.friendship = 0;
-        this.lastDamageFriendship = Integer.MIN_VALUE;
-        this.signFlipCount = 0;
-        this.lastSign = 0;
-        this.seenHigh = false;
-        this.seenLow = false;
-        this.reachedPos3 = false;
-        this.reachedNeg3 = false;
-        this.attacking = false;
-        this.fleeing = false;
-        this.gaveItem = false;
-        this.pigProtect = false;
-        this.conversationCount = 0;
-        this.droppedBelowZero = false;
-        this.openedInventory = false;
-        this.wordsmithActive = false;
-        this.wordsmithOpenedInventory = false;
-        this.wordsmithGaveItem = false;
-        this.wordsmithDamaged = false;
-        this.messageCount = 0;
-        this.wasInOverworld = false;
-        this.socialReputation = 0;
-        this.helpfulActions = 0;
-        this.harmfulActions = 0;
-        this.socialEventCount = 0;
-        this.socialSummary = "";
-        this.lastDamageReactionAt = 0L;
-        this.suppressedDamageReactionCount = 0;
+    PlayerData copy() {
+        try {
+            return (PlayerData) super.clone();
+        } catch (CloneNotSupportedException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 
     public void recordSocialEvent(SocialEventType type, String summary) {
@@ -79,7 +56,7 @@ public class PlayerData {
         }
         this.socialEventCount++;
         if (summary != null && !summary.trim().isEmpty()) {
-            this.socialSummary = truncate(summary.trim().replace("\n", " "));
+            socialSummary = EntityChatData.truncateString(summary.trim().replace('\n', ' '), MAX_SOCIAL_SUMMARY_CHARS);
         }
     }
 
@@ -115,9 +92,4 @@ public class PlayerData {
         suppressedDamageReactionCount = 0;
     }
 
-    private static String truncate(String value) {
-        return value.length() > MAX_SOCIAL_SUMMARY_CHARS
-                ? value.substring(0, MAX_SOCIAL_SUMMARY_CHARS - 3) + "..."
-                : value;
-    }
 }

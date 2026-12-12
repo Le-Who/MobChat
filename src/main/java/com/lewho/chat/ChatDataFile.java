@@ -35,8 +35,11 @@ public final class ChatDataFile {
             if (data == null) {
                 throw new JsonSyntaxException("Expected an object containing saved NPC data");
             }
-            data.values().removeIf(entity -> entity.status == ChatDataManager.ChatStatus.NONE);
-            data.values().forEach(EntityChatData::postDeserializeInitialization);
+            data.forEach((id, entity) -> {
+                entity.entityId = id;
+                entity.postDeserializeInitialization();
+            });
+            data.values().removeIf(EntityChatData::isDisposable);
         } catch (NoSuchFileException e) {
             data = new ConcurrentHashMap<>();
         }

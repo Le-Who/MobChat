@@ -38,7 +38,9 @@ public final class GitHubReleaseSelector {
                     continue;
                 }
                 String version = assetName.substring(prefix.length(), assetName.length() - ".jar".length());
-                if (!UpdateVersion.isNewer(version, currentVersion)) {
+                if (!minecraftVersion.equals(UpdateVersion.minecraftVersion(version))
+                        || asset.browserDownloadUrl().isBlank()
+                        || !UpdateVersion.isNewer(version, currentVersion)) {
                     continue;
                 }
 

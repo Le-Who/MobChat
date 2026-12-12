@@ -5,12 +5,12 @@ package com.lewho.chat;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.lewho.commands.ConfigurationHandler;
+import com.lewho.utils.AtomicFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,8 +20,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.ArrayDeque;
+import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -50,25 +50,29 @@ public class ApiUsageLimiter {
 
         UsageState state = stateFor(config.getUsageDataPath());
         String bucketId = bucketId(config, apiKey, modelName);
-        UsageBucket bucket = state.buckets.computeIfAbsent(bucketId, ignored -> new UsageBucket(currentPacificDay(), 0));
-        syncBucketDay(bucket);
-        pruneMinuteWindow(bucket);
-
         long now = clock.millis();
+        LocalDate today = Instant.ofEpochMilli(now).atZone(PACIFIC_ZONE).toLocalDate();
+        UsageBucket bucket = state.buckets.computeIfAbsent(bucketId, ignored -> new UsageBucket(null, 0));
+        if (!today.toString().equals(bucket.day)) {
+            bucket.day = today.toString();
+            bucket.dailyCount = 0;
+        }
+        while (!bucket.minuteRequests.isEmpty() && bucket.minuteRequests.peekFirst() <= now - MINUTE_MILLIS) {
+            bucket.minuteRequests.removeFirst();
+        }
         if (bucket.blockedUntilMillis > now) {
             return Reservation.denied("provider-rate-limit", bucket.blockedUntilMillis - now);
         }
 
         int rpmLimit = config.getGeminiRequestsPerMinute();
         if (rpmLimit > 0 && bucket.minuteRequests.size() >= rpmLimit) {
-            Long oldest = bucket.minuteRequests.peekFirst();
-            long retryAfterMillis = oldest == null ? MINUTE_MILLIS : Math.max(1L, oldest + MINUTE_MILLIS - now);
-            return Reservation.denied("minute-limit", retryAfterMillis);
+            return Reservation.denied("minute-limit", bucket.minuteRequests.getFirst() + MINUTE_MILLIS - now);
         }
 
         int dailyLimit = config.getGeminiRequestsPerDay();
         if (dailyLimit > 0 && bucket.dailyCount >= dailyLimit) {
-            return Reservation.denied("daily-limit", millisUntilNextPacificDay());
+            long midnight = today.plusDays(1).atStartOfDay(PACIFIC_ZONE).toInstant().toEpochMilli();
+            return Reservation.denied("daily-limit", midnight - now);
         }
 
         bucket.minuteRequests.addLast(now);
@@ -83,7 +87,7 @@ public class ApiUsageLimiter {
         }
         UsageState state = stateFor(config.getUsageDataPath());
         String bucketId = bucketId(config, apiKey, modelName);
-        UsageBucket bucket = state.buckets.computeIfAbsent(bucketId, ignored -> new UsageBucket(currentPacificDay(), 0));
+        UsageBucket bucket = state.buckets.computeIfAbsent(bucketId, ignored -> new UsageBucket(null, 0));
         bucket.blockedUntilMillis = Math.max(bucket.blockedUntilMillis, clock.millis() + MINUTE_MILLIS);
     }
 
@@ -143,13 +147,8 @@ public class ApiUsageLimiter {
         }
 
         try {
-            Path parent = state.path.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            try (Writer writer = Files.newBufferedWriter(state.path, StandardCharsets.UTF_8)) {
-                GSON.toJson(stored, writer);
-            }
+            Files.createDirectories(state.path.getParent());
+            AtomicFile.replace(state.path, GSON.toJson(stored).getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             LOGGER.warn("Failed to save CreatureChat AI usage data to {}", state.path, e);
         }
@@ -165,80 +164,23 @@ public class ApiUsageLimiter {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hashed = digest.digest((value == null ? "" : value).getBytes(StandardCharsets.UTF_8));
-            StringBuilder result = new StringBuilder();
-            for (int i = 0; i < Math.min(8, hashed.length); i++) {
-                result.append(String.format("%02x", hashed[i]));
-            }
-            return result.toString();
+            return HexFormat.of().formatHex(hashed, 0, 8);
         } catch (NoSuchAlgorithmException e) {
             return Integer.toHexString((value == null ? "" : value).hashCode());
         }
-    }
-
-    private void syncBucketDay(UsageBucket bucket) {
-        String today = currentPacificDay();
-        if (!today.equals(bucket.day)) {
-            bucket.day = today;
-            bucket.dailyCount = 0;
-        }
-    }
-
-    private void pruneMinuteWindow(UsageBucket bucket) {
-        long cutoff = clock.millis() - MINUTE_MILLIS;
-        while (!bucket.minuteRequests.isEmpty() && bucket.minuteRequests.peekFirst() <= cutoff) {
-            bucket.minuteRequests.removeFirst();
-        }
-    }
-
-    private String currentPacificDay() {
-        return LocalDate.now(clock.withZone(PACIFIC_ZONE)).toString();
-    }
-
-    private long millisUntilNextPacificDay() {
-        ZonedDateTime now = ZonedDateTime.ofInstant(Instant.ofEpochMilli(clock.millis()), PACIFIC_ZONE);
-        ZonedDateTime nextDay = now.toLocalDate().plusDays(1).atStartOfDay(PACIFIC_ZONE);
-        return Math.max(1L, nextDay.toInstant().toEpochMilli() - now.toInstant().toEpochMilli());
     }
 
     private String normalize(String value) {
         return value == null ? "" : value.trim().toLowerCase(Locale.ENGLISH);
     }
 
-    public static class Reservation {
-        private final boolean allowed;
-        private final boolean tracked;
-        private final String reason;
-        private final long retryAfterMillis;
-
-        private Reservation(boolean allowed, boolean tracked, String reason, long retryAfterMillis) {
-            this.allowed = allowed;
-            this.tracked = tracked;
-            this.reason = reason;
-            this.retryAfterMillis = retryAfterMillis;
-        }
-
+    public record Reservation(boolean allowed, boolean tracked, String reason, long retryAfterMillis) {
         public static Reservation allowed(boolean tracked) {
             return new Reservation(true, tracked, "", 0L);
         }
 
         public static Reservation denied(String reason, long retryAfterMillis) {
             return new Reservation(false, true, reason, retryAfterMillis);
-        }
-
-        public boolean allowed() {
-            return allowed;
-        }
-
-        public boolean tracked() {
-            return tracked;
-        }
-
-        public String reason() {
-            return reason;
-        }
-
-        public long retryAfterMillis() {
-            return retryAfterMillis;
         }
     }
 

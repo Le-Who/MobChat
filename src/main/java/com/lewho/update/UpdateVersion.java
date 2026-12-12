@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.lewho.update;
 
+import net.fabricmc.loader.api.SemanticVersion;
+import net.fabricmc.loader.api.Version;
+import net.fabricmc.loader.api.VersionParsingException;
+
 public final class UpdateVersion {
     private UpdateVersion() {
     }
@@ -22,17 +26,12 @@ public final class UpdateVersion {
     }
 
     public static int compareModVersions(String left, String right) {
-        String[] leftParts = modPart(left).split("[.-]");
-        String[] rightParts = modPart(right).split("[.-]");
-        int max = Math.max(leftParts.length, rightParts.length);
-        for (int i = 0; i < max; i++) {
-            int leftValue = i < leftParts.length ? leadingNumber(leftParts[i]) : 0;
-            int rightValue = i < rightParts.length ? leadingNumber(rightParts[i]) : 0;
-            if (leftValue != rightValue) {
-                return Integer.compare(leftValue, rightValue);
-            }
+        try {
+            Version candidate = SemanticVersion.parse(modPart(left));
+            return candidate.compareTo(SemanticVersion.parse(modPart(right)));
+        } catch (VersionParsingException malformed) {
+            return 0;
         }
-        return 0;
     }
 
     private static String modPart(String value) {
@@ -48,19 +47,5 @@ public final class UpdateVersion {
             normalized = normalized.substring(0, plus);
         }
         return normalized;
-    }
-
-    private static int leadingNumber(String value) {
-        if (value == null || value.isEmpty()) {
-            return 0;
-        }
-        int end = 0;
-        while (end < value.length() && Character.isDigit(value.charAt(end))) {
-            end++;
-        }
-        if (end == 0) {
-            return 0;
-        }
-        return Integer.parseInt(value.substring(0, end));
     }
 }
